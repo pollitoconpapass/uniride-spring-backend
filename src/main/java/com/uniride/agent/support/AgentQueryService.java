@@ -144,7 +144,7 @@ public class AgentQueryService {
         if (!filtros.tieneReferenciaViaje()) return Page.empty();
 
         LocalDateTime ahora = LocalDateTime.now(clock);
-        return viajes.identificarParaContribucion(pasajero.getId(), filtros.viajePropio(), null,
+        return viajes.identificarParaContribucion(pasajero.getId(), filtros.viajePropio(),
                 normalizar(filtros.origen()), normalizar(filtros.destino()), normalizar(filtros.conductor()),
                 normalizarDia(filtros.dia()), filtros.hora(), filtros.fecha(), EstadoViaje.PROGRAMADO,
                 EstadoRuta.ELIMINADA, ahora.toLocalDate(), ahora.toLocalTime(), PageRequest.of(0, 2))
@@ -182,15 +182,6 @@ public class AgentQueryService {
                 pageable(0, PAGE_SIZE)).map(this::viajeResumen);
     }
 
-    public Page<ViajeResumen> viajesAceptados(CoordinacionConductorIntent.Filtros filtros) {
-        Usuario pasajero = requireRole(Rol.PASAJERO);
-        LocalDateTime ahora = LocalDateTime.now(clock);
-        return viajes.identificarParaContribucion(pasajero.getId(), true, filtros.viajeId(),
-                normalizar(filtros.origen()), normalizar(filtros.destino()), null,
-                null, filtros.hora(), filtros.fecha(), EstadoViaje.PROGRAMADO, EstadoRuta.ELIMINADA,
-                ahora.toLocalDate(), ahora.toLocalTime(), pageable(0, PAGE_SIZE)).map(this::viajeResumen);
-    }
-
     public Page<SolicitudConductorResumen> solicitudesRecibidas(CoordinacionConductorIntent.Filtros filtros,
             EstadoSolicitud estado, int pagina) {
         Usuario owner = requireRole(Rol.CONDUCTOR);
@@ -211,19 +202,21 @@ public class AgentQueryService {
         return normalizado == null ? null : normalizado.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
-    /** Own pending requests that are still cancellable, oldest trip first to keep lock order stable. */
+    /** Solicitudes propias cancelables, en orden de bloqueo por viaje. */
     public List<SolicitudResumen> candidatasCancelacion(String origen, String destino, String dia,
-            LocalDate fecha, LocalTime hora) {
+            LocalDate fecha, LocalTime hora, EstadoSolicitud estado, Long viajeId) {
         Usuario owner = requireRole(Rol.PASAJERO);
         LocalDateTime now = LocalDateTime.now(clock);
-        Page<Solicitud> pendientes = solicitudesRepo.buscarPendientesCancelablesAgente(owner.getId(),
-                EstadoSolicitud.PENDIENTE, normalizar(origen), normalizar(destino), normalizarDia(dia), hora, fecha,
+        var estados = SolicitudService.ESTADOS_CANCELABLES;
+        if (estado != null && !estados.contains(estado)) return List.of();
+        Page<Solicitud> candidatas = solicitudesRepo.buscarCancelablesAgente(owner.getId(),
+                estado == null ? estados : List.of(estado), viajeId, literal(origen), literal(destino), normalizarDia(dia), hora, fecha,
+                now.toLocalDate(), now.toLocalTime(),
                 PageRequest.of(0, MAX_CANCELACIONES));
-        if (pendientes.hasNext())
+        if (candidatas.hasNext())
             throw new CamposInvalidosException("Tienes más de " + MAX_CANCELACIONES
-                    + " solicitudes pendientes; indica un filtro para cancelarlas por partes.");
-        return pendientes.stream()
-                .filter(s -> LocalDateTime.of(s.getViaje().getFecha(), s.getViaje().getHora()).isAfter(now))
+                    + " solicitudes cancelables. Indica un filtro para acotar la búsqueda.");
+        return candidatas.stream()
                 .map(s -> new SolicitudResumen(s.getId(), s.getViaje().getId(), s.getViaje().getRuta().getOrigen(),
                         s.getViaje().getRuta().getDestino(), s.getViaje().getDia(), s.getViaje().getFecha(),
                         s.getViaje().getHora(), s.getEstado()))

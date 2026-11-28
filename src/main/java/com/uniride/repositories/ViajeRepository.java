@@ -177,7 +177,6 @@ public interface ViajeRepository extends JpaRepository<Viaje, Long> {
     /** US29: public departures with seats or accepted trips of the authenticated passenger. */
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"ruta.conductor"})
     @Query(VIAJES_FUTUROS_PROGRAMADOS + FILTROS_HORARIO
-            + "AND v.id = COALESCE(:viajeId, v.id) "
             + "AND ((:soloPropios = false AND v.pasajeros < r.capacidadMaxima) "
             + "OR EXISTS (SELECT s.id FROM Solicitud s "
             + "WHERE s.viaje = v AND s.pasajero.id = :pasajeroId "
@@ -187,7 +186,7 @@ public interface ViajeRepository extends JpaRepository<Viaje, Long> {
             + "AND LOWER(r.conductor.nombre) = COALESCE(:conductor, LOWER(r.conductor.nombre)) "
             + "ORDER BY v.fecha ASC, v.hora ASC, v.id ASC")
     Page<Viaje> identificarParaContribucion(@Param("pasajeroId") Long pasajeroId,
-            @Param("soloPropios") boolean soloPropios, @Param("viajeId") Long viajeId,
+            @Param("soloPropios") boolean soloPropios,
             @Param("origen") String origen, @Param("destino") String destino,
             @Param("conductor") String conductor, @Param("dia") String dia,
             @Param("hora") LocalTime hora, @Param("fecha") LocalDate fecha,

@@ -94,9 +94,11 @@ class AgentRouterTest {
         var passenger = registry.newTurn();
         passenger.contextoAclaracion("Quiero ver mi movilidad", Rol.PASAJERO, clock, null, null, null);
         assertThat(passenger.callbacks(Rol.PASAJERO, true)).extracting(c -> c.getToolDefinition().name())
-                .contains("buscarViajes", "consultarMiPerfil", "cancelarViaje")
-                .doesNotContain("consultarSolicitudesRecibidas", "consultarMisRutas", "iniciarViaje");
+                .contains("buscarViajes", "consultarMiPerfil", "cancelarSolicitud")
+                .doesNotContain("consultarSolicitudesRecibidas", "consultarMisRutas", "iniciarViaje", "cancelarViaje");
         assertThatThrownBy(() -> callback(passenger, "consultarMisRutas").call("{}"))
+                .isInstanceOf(NoPermitidoException.class);
+        assertThatThrownBy(() -> callback(passenger, "cancelarViaje").call("{}"))
                 .isInstanceOf(NoPermitidoException.class);
         assertThat(AgentRouter.capabilities()).hasSize(39);
     }

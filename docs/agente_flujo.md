@@ -475,9 +475,15 @@ El registro, la edición y la eliminación pueden completarse en varios mensajes
 | `editarRuta` | Cambiar capacidad, origen, referencias, zonas sin parada o nota de una ruta propia | `EDITAR_RUTA` | `PUT /api/rutas/{id}` |
 | `eliminarRuta` | Eliminar una ruta propia; cancela sus viajes programados futuros | `ELIMINAR_RUTA` | `DELETE /api/rutas/{id}?confirmar=true` |
 | `reprogramarViaje` | Cambiar la fecha y hora de un viaje propio en estado `PROGRAMADO` | `REPROGRAMAR_VIAJE` | `PUT /api/viajes/{id}?confirmarImpacto=true` |
-| `cancelarSolicitud` | Cancelar una o varias solicitudes propias pendientes | `CANCELAR_SOLICITUD` | `PUT /api/solicitudes/{id}/cancelar` |
+| `cancelarSolicitud` | Retirar una solicitud propia pendiente o aceptada. El lote sigue limitado a pendientes | `CANCELAR_SOLICITUD` | `PUT /api/solicitudes/{id}/cancelar` |
 
-Rutas y viajes se identifican por origen, destino, día, fecha y hora actuales; el agente nunca recibe ni usa IDs. Las solicitudes se filtran por esos mismos datos y solo se consideran las `PENDIENTE` de viajes activos. Si hay varias coincidencias, no se prepara nada y se pide precisión al usuario. `editarRuta` envía solo los campos indicados y conserva el resto. `cancelarSolicitud` admite varias solicitudes solo cuando el usuario pidió cancelarlas todas; en ese caso la propuesta las enumera y se ejecutan en una misma transacción. Al confirmar se comparan el resumen y el estado persistido: si la ruta, el viaje o las solicitudes cambiaron, se rechaza con `409` y se debe preparar de nuevo.
+Java identifica rutas, viajes y solicitudes con filtros autorizados. Para
+`cancelarSolicitud`, una coincidencia múltiple muestra un selector v1 con
+referencias opacas. La propuesta vincula la solicitud y su estado. Si una
+pendiente pasa a aceptada antes de confirmar, se requiere una nueva propuesta
+que incluya la liberación del cupo. Las propuestas antiguas de retiro sin
+estado se validan como pendientes. Los lotes siguen siendo atómicos y se
+limitan a pendientes cuando el usuario pide cancelarlas todas.
 
 ## Errores y recuperación
 
@@ -776,20 +782,32 @@ autenticación ausente o inválida y `409` si el historial filtrado está vacío
   consulta está vacía y la segunda tiene una solicitud aceptada, sus
   páginas son correctas por separado y aparece «0 de 0» junto a una tarjeta.
   Asocia cada indicador con los `datos.items` de su mismo resultado.
-- Actualizar la lista de viajes y solicitudes después de confirmar la
-  cancelación de todo el viaje como pasajero. Mostrar los errores de
-  horario de salida que devuelva el backend en el formulario vigente.
+- En `src/app/pages/pasajero/viajes/detalle-viaje/detalle-viaje.ts`,
+  `cancelTrip()` abre el diálogo que `cancelar-viaje-dialog.ts` confirma
+  con `CoordinacionService.cambiarViaje(viaje.id, 'cancelar')`. Esa ruta
+  ahora requiere conductor. Para el pasajero aceptado, reutilizar
+  `cancelRequest()`, `CancelarSolicitudDialog` y
+  `SolicitudesPasajeroService.cancelar(solicitud.id)`, que envía
+  `PUT /api/solicitudes/{id}/cancelar` con el ID de la solicitud.
+  Ampliar `canCancel` a solicitudes pendientes y aceptadas de un viaje
+  futuro programado. Mostrar el retiro y la liberación del cupo en el
+  diálogo. Volver a
+  consultar la disponibilidad del viaje y actualizar las listas de
+  solicitudes y viajes después de confirmar.
 
 ### Cancelación y búsqueda
 
-Una solicitud `PENDIENTE` propia se cancela mediante `cancelarSolicitud`.
-Para una solicitud `ACEPTADA`, el asistente explica el alcance de
-`cancelarViaje` y exige que el pasajero pida cancelar todo el viaje.
-La propuesta indica ruta, salida, solicitudes afectadas y notificaciones.
-US18 aplica la penalidad a quien cancela. Con más de 24 horas no hay
-penalidad, de 4 a 24 horas es leve, y con menos de 4 horas es grave. Al
-confirmar se cancelan las solicitudes pendientes y aceptadas, se liberan
-cupos y se notifican el conductor y los pasajeros afectados.
+`cancelarSolicitud` retira una solicitud propia `PENDIENTE` o `ACEPTADA`
+de un viaje futuro y programado. Al confirmar una aceptada se libera solo
+su cupo, se conserva el acuerdo en estado `RECHAZADO` y se avisa al
+conductor. El retiro individual no tiene una regla de penalidad verificada.
+
+`cancelarViaje` corresponde al conductor propietario. La propuesta
+describe todas las solicitudes afectadas y los avisos. US18 mantiene la
+penalidad global del conductor según la anticipación. Con más de 24 horas
+no hay penalidad, de 4 a 24 horas es leve y con menos de 4 horas es grave.
+Un UUID histórico de cancelación global preparado para un pasajero ya
+carece de autorización.
 
 La búsqueda normal comparte con el buscador REST los filtros de disponibilidad,
 capacidad y vigencia, el orden y el cómputo de páginas. US30 añade fecha exacta

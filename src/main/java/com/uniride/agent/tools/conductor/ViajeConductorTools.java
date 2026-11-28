@@ -224,8 +224,8 @@ public class ViajeConductorTools {
             return new OperacionResumen(EstadoOperacion.ERROR, null, "Solo un conductor puede reprogramar viajes.");
         var campos = filtrosViaje(origen, destino, dia);
         if (!campos.isEmpty()) return faltantes(REPROGRAMAR_VIAJE, campos);
-        var turno = contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_REPROGRAMACION)
-                instanceof IntencionAclarable.Reprogramacion estado ? estado : null;
+        var turno = contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_CONTINUACION)
+                instanceof IntencionAclarable.Continuacion estado ? estado : null;
         var borrador = turno == null ? null : turno.borrador();
         var ajuste = borrador == null ? null : borrador.ajuste();
         var viaje = borrador == null ? null : borrador.viajeElegido();
@@ -310,8 +310,7 @@ public class ViajeConductorTools {
     }
 
     @Tool(description = """
-            Prepara cancelar el viaje completo y muestra el impacto. Solo para el conductor dueño o un pasajero aceptado
-            que pide cancelar para todos. Para una solicitud pendiente usa cancelarSolicitud.
+            Prepara cancelar el viaje completo del conductor propietario. Muestra el impacto antes de confirmar.
             """)
     public OperacionResumen cancelarViaje(ToolContext contexto) {
         return preparar(turno(contexto, CANCELAR));
@@ -352,13 +351,9 @@ public class ViajeConductorTools {
                     case COMPLETAR -> List.of(EstadoViaje.EN_PROGRESO);
                     default -> List.of(EstadoViaje.PROGRAMADO);
                 };
-        boolean aceptado = pedido.accion() == CANCELAR && rol(Rol.PASAJERO);
-        var candidatos = aceptado ? consultas.viajesAceptados(pedido.filtros())
-                : consultas.viajesCoordinacion(pedido.filtros(), estados);
+        var candidatos = consultas.viajesCoordinacion(pedido.filtros(), estados);
         if (candidatos.isEmpty()) {
-            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, aceptado
-                    ? "No encontré un viaje futuro programado con una solicitud aceptada tuya."
-                    : "No encontré un viaje propio con esos datos.");
+            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, "No encontré un viaje propio con esos datos.");
         }
         if (candidatos.getTotalElements() > 1) {
             return elegir(turno, candidatos, "viaje", "Viaje", ViajeResumen::viajeId, this::describir);

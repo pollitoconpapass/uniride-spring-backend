@@ -10,6 +10,7 @@ import static org.mockito.Mockito.*;
 
 import com.uniride.agent.support.AgentQueryService;
 import com.uniride.agent.confirmation.ConfirmationService;
+import com.uniride.agent.conversation.IntencionAclarable;
 import com.uniride.agent.dto.*;
 import com.uniride.config.TiempoConfig;
 import com.uniride.dto.requests.*;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 
@@ -244,7 +246,7 @@ class ViajeAgentToolsTest {
     @Test
     void cancelarSolicitudNoPreparaSiHayVariasYSoloSePidioUna() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
-        when(consultas.candidatasCancelacion(null, null, null, null, null))
+        when(consultas.candidatasCancelacion(null, null, null, null, null, null, null))
                 .thenReturn(List.of(solicitud(1L), solicitud(2L)));
         assertThat(viajesPasajero.cancelarSolicitud(null, null, null, null, null, false).estado())
                 .isEqualTo(EstadoOperacion.AMBIGUO);
@@ -252,19 +254,23 @@ class ViajeAgentToolsTest {
     }
 
     @Test
-    void cancelarSolicitudOfreceSoloLasHorasAutorizadasParaDistinguir() {
+    void cancelarSolicitudOfreceOpcionesQueDistinguenHoraYEstado() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
         var solicitud = new SolicitudResumen(2L, 102L, "Surco", "UPC", "Lunes", LocalDate.of(2026, 12, 1),
-                LocalTime.of(9, 0), EstadoSolicitud.PENDIENTE);
-        when(consultas.candidatasCancelacion(null, null, null, null, null))
+                LocalTime.of(9, 0), EstadoSolicitud.ACEPTADA);
+        when(consultas.candidatasCancelacion(null, null, null, null, null, null, null))
                 .thenReturn(List.of(solicitud(1L), solicitud));
-
-        var resultado = viajesPasajero.cancelarSolicitud(null, null, null, null, null, false);
+        var borrador = IntencionAclarable.retiroPasajero("Cancela mi solicitud", Clock.system(TiempoConfig.LIMA));
+        var contexto = new ToolContext(java.util.Map.of(
+                IntencionAclarable.CONTEXTO_CONTINUACION,
+                new IntencionAclarable.Continuacion(borrador, ignorado -> { })));
+        var resultado = viajesPasajero.cancelarSolicitud(null, null, null, null, null, false, contexto);
 
         assertThat(resultado.estado()).isEqualTo(EstadoOperacion.AMBIGUO);
         assertThat(resultado.aclaracion().campos()).singleElement().satisfies(campo -> {
-            assertThat(campo.id()).isEqualTo("hora");
-            assertThat(campo.opciones()).extracting(OpcionAclaracion::valor).containsExactly("07:00", "09:00");
+            assertThat(campo.id()).isEqualTo("solicitud");
+            assertThat(campo.opciones().getFirst().etiqueta()).contains("07:00", "PENDIENTE");
+            assertThat(campo.opciones().getLast().etiqueta()).contains("09:00", "ACEPTADA");
         });
         verifyNoInteractions(confirmaciones);
     }
@@ -273,7 +279,7 @@ class ViajeAgentToolsTest {
     void cancelarSolicitudPreparaTodasLasPendientesCuandoSePide() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
         var candidatas = List.of(solicitud(1L), solicitud(2L));
-        when(consultas.candidatasCancelacion(null, null, null, null, null)).thenReturn(candidatas);
+        when(consultas.candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, null)).thenReturn(candidatas);
         var pendiente = new OperacionResumen(EstadoOperacion.CONFIRMACION_REQUERIDA, null, "Confirma la cancelación.");
         when(confirmaciones.prepararCancelacionSolicitudes(candidatas)).thenReturn(pendiente);
 

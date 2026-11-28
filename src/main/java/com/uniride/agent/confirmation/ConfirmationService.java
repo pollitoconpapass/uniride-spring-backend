@@ -7,6 +7,7 @@ import com.uniride.dto.responses.MetodoCompensacionRespuesta;
 import com.uniride.dto.responses.RutaRespuesta;
 import com.uniride.entities.*;
 import com.uniride.enums.EstadoRuta;
+import com.uniride.enums.EstadoSolicitud;
 import com.uniride.enums.EstadoViaje;
 import com.uniride.enums.Rol;
 import com.uniride.enums.TipoCompensacion;
@@ -271,9 +272,7 @@ public class ConfirmationService {
     @Transactional(timeout = 10)
     public OperacionResumen prepararGestionViaje(TipoOperacion tipo, Long id) {
         Usuario usuario = autorizado(tipo);
-        Viaje viaje = tipo == TipoOperacion.CANCELAR_VIAJE && usuario.getRolPrincipal() == Rol.PASAJERO
-                ? viajeRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"))
-                : viajePropio(id, usuario);
+        Viaje viaje = viajePropio(id, usuario);
         Object parametros = mapper.createObjectNode();
         String viajeDescrito = describirViaje(viaje);
         String descripcion = switch (tipo) {
@@ -296,8 +295,7 @@ public class ConfirmationService {
                         : "Se registrará una penalidad " + impacto.penalidad() + " en tu perfil.";
                 yield "Cancelar por completo " + viajeDescrito + " para todas las personas. " + penalidad
                         + " Solicitudes pendientes o aceptadas que pasarán a CANCELADA: " + impacto.solicitudes().size()
-                        + ". Se liberarán los cupos. Pasajeros que recibirán un aviso: " + impacto.pasajerosAvisados() + "."
-                        + (usuario.getRolPrincipal() == Rol.PASAJERO ? " También se avisará al conductor." : "");
+                        + ". Se liberarán los cupos. Pasajeros que recibirán un aviso: " + impacto.pasajerosAvisados() + ".";
             }
             default -> throw new IllegalArgumentException("Se requiere una gestión de viaje");
         };
@@ -308,14 +306,24 @@ public class ConfirmationService {
     public OperacionResumen prepararCancelacionSolicitudes(List<SolicitudResumen> solicitudes) {
         Usuario usuario = autorizado(TipoOperacion.CANCELAR_SOLICITUD);
         if (solicitudes == null || solicitudes.isEmpty())
-            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, "No tienes solicitudes pendientes que cancelar.");
-        List<Long> ids = solicitudes.stream().map(SolicitudResumen::id).toList();
-        ids.forEach(this.solicitudes::validarCancelacion);
-        String detalle = String.join("; ", solicitudes.stream()
-                .map(s -> s.origen() + " → " + s.destino() + " (" + s.fecha() + " " + s.hora() + ")").toList());
-        return guardar(usuario, TipoOperacion.CANCELAR_SOLICITUD, null, ids, mapper.createObjectNode(),
-                "Cancelar " + (ids.size() == 1 ? "tu solicitud pendiente: " : ids.size() + " solicitudes pendientes: ")
-                        + detalle + ".");
+            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, "No tienes solicitudes que puedas cancelar.");
+        if (solicitudes.size() > 1 && solicitudes.stream().anyMatch(s -> s.estado() == EstadoSolicitud.ACEPTADA))
+            throw new BusinessException("Selecciona una sola participación aceptada para cancelar.");
+        var estados = mapper.createObjectNode();
+        for (var solicitud : solicitudes) {
+            this.solicitudes.validarCancelacion(solicitud.id(), solicitud.estado());
+            estados.put(solicitud.id().toString(), solicitud.estado().name());
+        }
+        var detalle = solicitudes.stream().map(s -> s.origen() + " → " + s.destino()
+                + " (" + s.fecha() + " " + s.hora() + ")").toList();
+        boolean aceptada = solicitudes.size() == 1 && solicitudes.getFirst().estado() == EstadoSolicitud.ACEPTADA;
+        String resumen = aceptada
+                ? "Cancelar tu participación en el viaje " + detalle.getFirst() + ". Se liberará tu cupo. "
+                        + "El viaje seguirá programado y las demás solicitudes conservarán su estado."
+                : "Cancelar " + (detalle.size() == 1 ? "tu solicitud pendiente" : detalle.size() + " solicitudes pendientes")
+                        + " para " + String.join(", ", detalle) + ".";
+        return guardar(usuario, TipoOperacion.CANCELAR_SOLICITUD, null,
+                solicitudes.stream().map(SolicitudResumen::id).distinct().toList(), estados, resumen);
     }
 
     @Transactional(timeout = 10)
@@ -504,7 +512,12 @@ public class ConfirmationService {
 
     private ConfirmacionResumen confirmar(PendingConfirmation pending) {
         // A replay returns the committed receipt, without invoking any business service.
-        if (pending.getEstado() == EstadoConfirmacion.EJECUTADA) return resumen(pending);
+        if (pending.getEstado() == EstadoConfirmacion.EJECUTADA) {
+            if (pending.getTipo() == TipoOperacion.CANCELAR_VIAJE) {
+                exigirRol(usuarios.usuarioActual(), pending.getTipo());
+            }
+            return resumen(pending);
+        }
         expirarSiCorresponde(pending);
         if (pending.getEstado() == EstadoConfirmacion.EXPIRADA) return resumen(pending);
         if (pending.getEstado() == EstadoConfirmacion.CANCELADA)
@@ -599,9 +612,19 @@ public class ConfirmationService {
             }
             case CANCELAR_SOLICITUD -> {
                 Long[] ids = mapper.readValue(pending.getParametros(), Long[].class);
-                for (Long id : ids) solicitudes.cancelar(id);
+                JsonNode estados = mapper.readTree(pending.getSnapshot());
+                boolean cupoLiberado = false;
+                for (Long id : ids) {
+                    // Las propuestas antiguas solo admitían PENDIENTE.
+                    EstadoSolicitud esperado = estados.isEmpty() ? EstadoSolicitud.PENDIENTE
+                            : EstadoSolicitud.valueOf(estados.path(id.toString()).asText());
+                    solicitudes.cancelar(id, esperado);
+                    cupoLiberado |= esperado == EstadoSolicitud.ACEPTADA;
+                }
+                String mensaje = cupoLiberado ? "Cancelé tu participación y liberé tu cupo. El viaje sigue programado."
+                        : ids.length == 1 ? "Cancelé tu solicitud pendiente." : "Cancelé " + ids.length + " solicitudes pendientes.";
                 return new OperacionResumen(EstadoOperacion.EXITO, null,
-                        ids.length == 1 ? "Cancelé tu solicitud pendiente." : "Cancelé " + ids.length + " solicitudes pendientes.");
+                        mensaje);
             }
             case ACEPTAR_SOLICITUD, RECHAZAR_SOLICITUD -> {
                 return ejecutarGestionSolicitud(pending, usuario);
@@ -704,12 +727,7 @@ public class ConfirmationService {
     }
 
     private OperacionResumen ejecutarGestionViaje(PendingConfirmation pending, Usuario usuario) {
-        boolean cancelacionPasajero = pending.getTipo() == TipoOperacion.CANCELAR_VIAJE
-                && usuario.getRolPrincipal() == Rol.PASAJERO;
-        Viaje viaje = cancelacionPasajero ? viajeRepository.bloquearParaAceptar(pending.getRecursoId())
-                .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"))
-                : bloquearViajePropio(pending.getRecursoId(), usuario);
-        if (cancelacionPasajero) viajes.autorizarCancelacion(viaje, usuario);
+        Viaje viaje = bloquearViajePropio(pending.getRecursoId(), usuario);
         comprobarSnapshot(pending, snapshotGestionViaje(viaje));
         Long id = viaje.getId();
         var resultado = switch (pending.getTipo()) {
@@ -856,13 +874,8 @@ public class ConfirmationService {
         Rol requerido = switch (tipo) {
             case CREAR_RUTA, CREAR_VIAJE, EDITAR_RUTA, ELIMINAR_RUTA, REPROGRAMAR_VIAJE,
                  ACEPTAR_SOLICITUD, RECHAZAR_SOLICITUD, RECHAZAR_SOLICITUDES_PENDIENTES,
-                 CONFIRMAR_VIAJE, INICIAR_VIAJE, COMPLETAR_VIAJE -> Rol.CONDUCTOR;
+                 CONFIRMAR_VIAJE, INICIAR_VIAJE, COMPLETAR_VIAJE, CANCELAR_VIAJE -> Rol.CONDUCTOR;
             case SOLICITAR_UNIRSE, CANCELAR_SOLICITUD -> Rol.PASAJERO;
-            case CANCELAR_VIAJE -> {
-                if (usuario.getRolPrincipal() != Rol.CONDUCTOR && usuario.getRolPrincipal() != Rol.PASAJERO)
-                    throw new NoPermitidoException("La cancelación requiere el rol CONDUCTOR o PASAJERO.");
-                yield null;
-            }
             case REGISTRAR_METODO, EDITAR_PERFIL, EDITAR_INFO_ADICIONAL,
                  CAMBIAR_ROL, REGISTRAR_CURSO, ELIMINAR_CURSO -> null;
             case ACTUALIZAR_METODO, CAMBIAR_ESTADO_METODO, ELIMINAR_METODO -> {

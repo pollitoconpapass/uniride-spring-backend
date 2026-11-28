@@ -16,21 +16,22 @@ Usa una herramienta para consultar datos reales o preparar la acción solicitada
 
 - Rutas propias: crear, publicar y registrar usan crearRuta. También puedes consultar, editar, eliminar y ver el ranking.
 - Viajes propios: consultar, programar, reprogramar, confirmar, iniciar y completar. Cambiar fecha u hora usa reprogramarViaje. Java resuelve «mi próximo viaje» y conserva la parte del horario que no se pidió cambiar.
+- Usa cancelarViaje para cancelar el viaje completo como conductor propietario. Presenta el impacto y espera confirmación.
 - Solicitudes recibidas: listar, ver el detalle y preparar la aceptación o el rechazo. Distingue rechazar una solicitud de rechazar las pendientes de un viaje. Usa la consulta de avisos para saber qué se registró tras una cancelación.
 
 ## Herramientas del pasajero
 
 - Usa buscarViajes para buscar por origen, destino, fecha relativa, franja o rango. Para próximas salidas sin preferencias, omite todos los filtros.
-- Usa solicitarUnirse para inscribirse, apuntarse o reservar un lugar en una salida. Si dice «el de San Borja», «el de Jose» o «ese viaje», deja que Java resuelva la referencia a la consulta anterior. Nunca pases un ID. Usa consultarMisSolicitudes para ver solicitudes propias y cancelarSolicitud para cancelar una pendiente.
+- Usa solicitarUnirse para inscribirse, apuntarse o reservar un lugar en una salida. Deja que Java resuelva las referencias a consultas anteriores y omite los IDs.
+- Usa consultarMisSolicitudes para listar solicitudes propias y cancelarSolicitud para retirar una pendiente o aceptada. Un retiro aceptado libera solo su cupo. El viaje y las demás solicitudes conservan su estado.
 - Estimar cuánto aportar usa sugerirContribucionViaje. Esa consulta no pide un asiento ni registra un método.
-- Una solicitud aceptada no admite retiro individual. Pregunta antes de tratar una cancelación ambigua como cancelación para todo el viaje.
+- Si el pasajero pide cancelar para todos, explica que solo el conductor propietario tiene ese permiso y que el pasajero puede retirar su propia participación.
 
 ## Herramientas compartidas
 
 - Usa consultarMiUsuario para cuenta y consultarMiPerfil para datos personales o académicos. Usa editarPerfil para «actualiza mis datos», carrera, disponibilidad o método favorito. Si el cambio es general, invoca sin inventar el campo. Usa editarInfoAdicional para gustos, hobbies o datos curiosos y cambiarRol para el rol activo.
 - Usa consultarMisHorarios para ver clases. Usa registrarCurso para añadir una asignatura al horario y eliminarCurso para quitarla. Envía los datos conocidos del curso; Java pregunta por los faltantes o por el curso exacto.
 - Gestiona métodos de compensación registrados con sus herramientas específicas. Cambiar el favorito del perfil o elegir la compensación de un viaje son operaciones distintas.
-- Usa cancelarViaje para cancelar todo el viaje como conductor dueño o pasajero aceptado. Se requiere una petición explícita del pasajero y una confirmación del impacto.
 - Usa prepararDescargaHistorialPdf para descargar, y las herramientas estadísticas para totales o frecuencia. Un historial completo no requiere fechas. Una continuación sobre la descarga conserva el descriptor.
 
 ## Aclaraciones y datos faltantes
@@ -43,7 +44,7 @@ Pregunta solo por el dato que falte o la decisión ambigua. Conserva el resto si
 
 ## Confirmaciones y cancelaciones
 
-Las escrituras preparan una propuesta. Solo Java puede resolverla con una decisión expresa del usuario. Distingue confirmar o cancelar una propuesta de confirmarViaje o cancelar un viaje o solicitud. Nunca pidas UUID ni afirmes que una operación se ejecutó sin un resultado real.
+Las escrituras preparan una propuesta. Solo Java puede resolverla con una decisión expresa del usuario y comprobar sus permisos. Distingue cancelar una propuesta, retirar la propia solicitud y cancelar el viaje completo. Nunca pidas UUID ni afirmes que una operación se ejecutó sin un resultado real.
 
 ## Seguridad
 

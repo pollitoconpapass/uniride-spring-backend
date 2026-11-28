@@ -103,11 +103,17 @@ public class AgentService {
             var contexto = new ContextoTurno(usuario.getRolPrincipal(), lease, message, anterior, voz,
                     activa, lease.coordinacion(), lease.contribucion(), lease.borradorActivo(),
                     Aclaraciones.continuarCambio(message, campos, activa, lease.borradorActivo()));
+            if (campos == null && usuario.getRolPrincipal() == Rol.PASAJERO && IntencionAclarable.esCancelacionGlobal(message)
+                    && !IntencionAclarable.bloqueaPreparacion(message)) {
+                lease.descartarReferenciaConfirmacion();
+                lease.limpiarContinuacion();
+                return completar(contexto, soloMensaje("Solo el conductor propietario puede cancelar todo el viaje. "
+                        + "Puedes cancelar tu propia solicitud o participación."));
+            }
             var coordinacion = CoordinacionConductorIntent.resolver(message, campos, activa, contexto.coordinacion(),
                     usuario.getRolPrincipal(), clock);
             if (coordinacion != null) {
-                if (usuario.getRolPrincipal() != Rol.CONDUCTOR
-                        && coordinacion.accion() != CoordinacionConductorIntent.Accion.CANCELAR)
+                if (usuario.getRolPrincipal() != Rol.CONDUCTOR)
                     throw new NoPermitidoException("Esta acción requiere el rol CONDUCTOR.");
                 lease.descartarReferenciaConfirmacion();
                 lease.limpiarContinuacion();
@@ -146,7 +152,8 @@ public class AgentService {
                 reanudacionRuta = rutaOViaje != null;
             }
             if (rutaOViaje == null && campos == null) {
-                rutaOViaje = IntencionAclarable.inicioLocal(message, ultimoContexto, clock);
+                if (usuario.getRolPrincipal() == Rol.PASAJERO) rutaOViaje = IntencionAclarable.retiroPasajero(message, clock);
+                if (rutaOViaje == null) rutaOViaje = IntencionAclarable.inicioLocal(message, ultimoContexto, clock);
             }
             boolean coincideMetodo = activa != null && CompensationIntent.corresponde(activa.operacion(), borradorMetodo);
             var compensation = campos == null ? CompensationIntent.classify(message,

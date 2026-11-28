@@ -27,8 +27,8 @@ class ViajeHardeningTest {
     NotificacionService avisos = mock(NotificacionService.class);
     ViajeService servicio = new ViajeService(viajes, rutas, solicitudes, penalidades, mapper, usuarios, avisos);
     LocalDateTime ahora = LocalDateTime.of(2026, 11, 5, 10, 0);
-    Usuario conductor = Usuario.builder().id(1L).build();
-    Usuario pasajero = Usuario.builder().id(2L).build();
+    Usuario conductor = Usuario.builder().id(1L).rolPrincipal(Rol.CONDUCTOR).build();
+    Usuario pasajero = Usuario.builder().id(2L).rolPrincipal(Rol.PASAJERO).build();
     Ruta ruta = Ruta.builder().id(3L).conductor(conductor).estado(EstadoRuta.ACTIVA).build();
     Viaje viaje = Viaje.builder().id(4L).ruta(ruta).estado(EstadoViaje.PROGRAMADO)
             .fecha(ahora.toLocalDate()).hora(ahora.toLocalTime()).build();
@@ -101,20 +101,16 @@ class ViajeHardeningTest {
         assertThat(viaje.isRecordatorioEnviado()).isEqualTo(enviado);
     }
 
-    @Test void pasajeroAutorPuedeReintentarSinAceptadaNiEfectosDuplicados() {
+    @Test void pasajeroNoPuedeCancelarNiReintentarUnaCancelacionHistorica() {
         when(usuarios.usuarioActual()).thenReturn(pasajero);
-        when(solicitudes.existsByViajeIdAndPasajeroIdAndEstadoIn(eq(4L), eq(2L), any())).thenReturn(true);
         viaje.setFecha(ahora.plusDays(2).toLocalDate());
-        servicio.cancelar(4L);
-        assertThat(viaje.getCanceladoPor()).isSameAs(pasajero);
-        assertThat(viaje.getFechaCancelacion()).isEqualTo(ahora);
-        when(solicitudes.existsByViajeIdAndPasajeroIdAndEstadoIn(eq(4L), eq(2L), any())).thenReturn(false);
-        clearInvocations(avisos, penalidades, viajes);
-        servicio.cancelar(4L);
+        assertThatThrownBy(() -> servicio.cancelar(4L)).isInstanceOf(NoPermitidoException.class);
+        assertThat(viaje.getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+        viaje.setEstado(EstadoViaje.CANCELADO);
+        viaje.setCanceladoPor(pasajero);
+        assertThatThrownBy(() -> servicio.cancelar(4L)).isInstanceOf(NoPermitidoException.class);
         verifyNoInteractions(avisos, penalidades);
         verify(viajes, never()).save(any());
-        when(usuarios.usuarioActual()).thenReturn(Usuario.builder().id(9L).build());
-        assertThatThrownBy(() -> servicio.cancelar(4L)).isInstanceOf(NoPermitidoException.class);
     }
 
     @ParameterizedTest @CsvSource({"239,GRAVE", "240,LEVE", "1440,LEVE", "1441,NINGUNA"})

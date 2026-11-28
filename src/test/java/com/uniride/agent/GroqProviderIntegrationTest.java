@@ -1244,20 +1244,24 @@ class GroqProviderIntegrationTest {
                 EstadoSolicitud.PENDIENTE);
         var late = new SolicitudResumen(25L, 91L, "Surco", "UPC", "Miercoles", FECHA_VIAJE, LocalTime.of(9, 0),
                 EstadoSolicitud.PENDIENTE);
-        when(queries.candidatasCancelacion(null, null, null, null, null)).thenReturn(List.of(early, late));
-        when(queries.candidatasCancelacion(null, null, null, null, late.hora())).thenReturn(List.of(late));
+        when(queries.candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, null))
+                .thenReturn(List.of(early, late));
+        when(queries.candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, late.viajeId()))
+                .thenReturn(List.of(late));
         var proposal = pending(TipoOperacion.CANCELAR_SOLICITUD, "Confirma la cancelación.", Map.of());
         when(confirmations.prepararCancelacionSolicitudes(List.of(late))).thenReturn(proposal);
 
         ChatResponse response = service.chat("Cancela mi solicitud pendiente", (UUID) null);
 
-        assertThat(clarificationFields(response, "cancelarSolicitud")).containsExactly("hora");
-        assertThat(response.aclaracion().campos().getFirst().opciones()).extracting(OpcionAclaracion::valor)
-                .containsExactly("08:00", "09:00");
+        assertThat(clarificationFields(response, "cancelarSolicitud")).containsExactly("solicitud");
+        var opciones = response.aclaracion().campos().getFirst().opciones();
+        assertThat(opciones).extracting(OpcionAclaracion::etiqueta)
+                .allSatisfy(etiqueta -> assertThat(etiqueta).contains("PENDIENTE"));
+        assertThat(opciones.getLast().etiqueta()).contains("09:00");
         verifyNoInteractions(confirmations);
-        assertPending(submit(response, Map.of("hora", "09:00")), proposal);
-        verify(queries).candidatasCancelacion(null, null, null, null, null);
-        verify(queries).candidatasCancelacion(null, null, null, null, late.hora());
+        assertPending(submit(response, Map.of("solicitud", opciones.getLast().valor())), proposal);
+        verify(queries).candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, null);
+        verify(queries).candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, late.viajeId());
         verify(confirmations).prepararCancelacionSolicitudes(List.of(late));
         verifyNoMoreInteractions(queries, confirmations);
         assertThat(requests).isEmpty();
@@ -1269,6 +1273,55 @@ class GroqProviderIntegrationTest {
         assertThat(descriptor.path("operacion").asText()).isEqualTo(operation);
         UUID.fromString(descriptor.path("id").asText());
         return descriptor.path("campos").valueStream().map(campo -> campo.path("id").asText()).toList();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            Cancela mi solicitud aceptada | ACEPTADA |
+            Cancela mi viaje aceptado | ACEPTADA |
+            Cancela mi participación en ese viaje | |
+            Ya no podré viajar | |
+            Quiero retirarme del viaje | |
+            Cancela mi reserva | |
+            Cancela mi solicitud al viaje de HAMP House | | HAMP House
+            Cancela la solicitud que hice al viaje de San Borja | | San Borja
+            """)
+    void passengerWithdrawalPreparesOnlyACancellationOfTheirRequest(String mensaje, EstadoSolicitud filtro, String origen) {
+        var fixture = useContributionTools();
+        var aceptada = new SolicitudResumen(24L, 90L, origen == null ? "Surco" : origen, "UPC",
+                "Miércoles", FECHA_VIAJE, LocalTime.of(8, 0), EstadoSolicitud.ACEPTADA);
+        when(fixture.consultas().candidatasCancelacion(origen, null, null, null, null, filtro, null))
+                .thenReturn(List.of(aceptada));
+        var propuesta = pending(TipoOperacion.CANCELAR_SOLICITUD, "Se liberará tu cupo.", Map.of());
+        when(fixture.confirmaciones().prepararCancelacionSolicitudes(List.of(aceptada))).thenReturn(propuesta);
+
+        assertPending(service.chat(mensaje, (UUID) null), propuesta);
+        assertThat(requests).isEmpty();
+        verify(fixture.confirmaciones()).prepararCancelacionSolicitudes(List.of(aceptada));
+        verifyNoMoreInteractions(fixture.confirmaciones());
+    }
+
+    @Test
+    void cancellationUsesTheRecentOwnRequestWithoutInterchangingTripAndRequestIds() {
+        var fixture = useContributionTools();
+        var consultada = new ViajeResumen(90L, 13L, "Surco", "UPC", "Miércoles", FECHA_VIAJE, LocalTime.of(8, 0),
+                null, "Ana", 3, EstadoViaje.PROGRAMADO, EstadoSolicitud.ACEPTADA);
+        when(fixture.consultas().solicitudes(EstadoSolicitud.ACEPTADA, null))
+                .thenReturn(new PaginaAgente<>(List.of(consultada), 0, 10, 1, false));
+        var aceptada = new SolicitudResumen(24L, 90L, "Surco", "UPC", "Miércoles",
+                FECHA_VIAJE, LocalTime.of(8, 0), EstadoSolicitud.ACEPTADA);
+        when(fixture.consultas().candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.ACEPTADA, 90L))
+                .thenReturn(List.of(aceptada));
+        var propuesta = pending(TipoOperacion.CANCELAR_SOLICITUD, "Se liberará tu cupo.", Map.of());
+        when(fixture.confirmaciones().prepararCancelacionSolicitudes(List.of(aceptada))).thenReturn(propuesta);
+        enqueue(200, toolCall("consultarMisSolicitudes", "{\"estado\":\"ACEPTADA\"}"));
+        enqueue(200, completion(GENERIC_COMPLETION, "stop"));
+
+        var primera = service.chat("Muéstrame mis solicitudes aceptadas", (UUID) null);
+        assertPending(service.chat("Cancela esa solicitud", primera.conversationId()), propuesta);
+
+        verify(fixture.confirmaciones()).prepararCancelacionSolicitudes(List.of(aceptada));
+        assertThat(requests).hasSize(2);
     }
 
     private JsonNode clarification(ChatResponse response) {

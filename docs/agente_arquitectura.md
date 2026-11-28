@@ -41,9 +41,9 @@ flowchart TD
 
 | Ámbito | Lecturas | Preparaciones | Total |
 | --- | ---: | ---: | ---: |
-| Conductor | 6 | 11 | 17 |
+| Conductor | 6 | 12 | 18 |
 | Pasajero | 3 | 2 | 5 |
-| Compartidas | 7 | 10 | 17 |
+| Compartidas | 7 | 9 | 16 |
 | Total | 16 | 23 | 39 |
 
 Una consulta de PDF entrega la referencia a una descarga de solo lectura. Las
@@ -97,12 +97,12 @@ se complementan con `GroqProviderIntegrationTest` y `AgentHttpSecurityTest`.
 | `confirmarViaje` · Conductor | `PUT /viajes/{id}/confirmar` | Viaje propio. `ViajeService.validarConfirmacion` comprueba estado y plazo. | `ViajeService.confirmar` y efectos de US17 |
 | `iniciarViaje` · Conductor | `PUT /viajes/{id}/iniciar` | Viaje propio. `ViajeService.validarInicio` comprueba confirmación y hora. | `ViajeService.iniciar` |
 | `completarViaje` · Conductor | `PUT /viajes/{id}/completar` | Viaje propio en progreso. `ViajeService.validarFinalizacion`. | `ViajeService.completar` |
-| `cancelarViaje` · Ambos | `PUT /viajes/{id}/cancelar` | Conductor dueño o pasajero aceptado que solicita cancelar el viaje completo. `ViajeService.evaluarCancelacion` comprueba autorización, estado, afectación y penalidad. | `ViajeService.cancelar` tras volver a comprobar autorización y cotejar la afectación bajo bloqueo |
+| `cancelarViaje` · Conductor | `PUT /viajes/{id}/cancelar` | Conductor propietario. `ViajeService.evaluarCancelacion` comprueba autorización, estado, afectación y penalidad. | `ViajeService.cancelar` vuelve a comprobar la autorización y el impacto bajo bloqueo |
 | `aceptarSolicitud` · Conductor | `PUT /solicitudes/{id}/aceptar` | Solicitud recibida. `SolicitudService.validarAceptacion` comprueba estado, plazo y capacidad. | `SolicitudService.aceptar` bajo bloqueo |
 | `rechazarSolicitud` · Conductor | `PUT /solicitudes/{id}/rechazar`, `RechazarSolicitudRequest` | Solicitud recibida procesable y motivo opcional validado. | `SolicitudService.rechazar` |
 | `rechazarSolicitudesPendientes` · Conductor | `PUT /solicitudes/rechazar-multiples`, `RechazarMultipleRequest` | Selección de pendientes recibidas del mismo viaje y motivo validado. | `SolicitudService.rechazarMultiple` después de comprobar las pendientes vigentes |
 | `solicitarUnirse` · Pasajero | `POST /solicitudes/viajes/{viajeId}`, `SolicitudRequest` | `SolicitudService.validarCreacion`. Viaje ajeno, futuro y programado, sitio disponible, método autorizado y ausencia de duplicado. Revalida la salida consultada. | `SolicitudService.crear` bajo bloqueo |
-| `cancelarSolicitud` · Pasajero | `PUT /solicitudes/{id}/cancelar` | `SolicitudService.validarCancelacion`. Solicitud propia pendiente, en viaje programado y futuro. | `SolicitudService.cancelar` por cada solicitud autorizada |
+| `cancelarSolicitud` · Pasajero | `PUT /solicitudes/{id}/cancelar` | `SolicitudService.validarCancelacion`. Solicitud propia pendiente o aceptada, en viaje programado y futuro. | `SolicitudService.cancelar` relee la solicitud bajo el bloqueo del viaje. Un retiro aceptado libera un cupo y rechaza su acuerdo |
 | `registrarMetodoCompensacion` · Ambos | `POST /metodos-compensacion`, `MetodoCompensacionRequest` | `MetodoCompensacionService.validarRegistro`. Tipo, descripción y duplicidad propia. | `MetodoCompensacionService.registrar` |
 | `actualizarMetodoCompensacion` · Ambos | `PUT /metodos-compensacion/{id}`, `MetodoCompensacionRequest` | Método propio y unívoco. `MetodoCompensacionService.validarActualizacion`. | `MetodoCompensacionService.actualizar` |
 | `cambiarEstadoMetodoCompensacion` · Ambos | `PUT /metodos-compensacion/{id}`, `MetodoCompensacionRequest` | Mismo validador de actualización. Conserva tipo y descripción. | `MetodoCompensacionService.actualizar` |
@@ -155,27 +155,24 @@ segura. El turno admite ocho invocaciones y una preparación.
 .\scripts\test-agent-postgres.ps1
 git diff --check
 jar tf target\uniride-0.0.1-SNAPSHOT.jar | Select-String 'BOOT-INF/classes/agent/system-prompt.md'
-docker build -t uniride-agent-final-audit:local .
+docker build -t uniride-cancel-audit:local .
 ```
 
-| Ejecución | Base `e01b641` | Resultado final |
-| --- | ---: | ---: |
-| Maven `clean verify` | 1.099 | 1.114 |
-| Suite de agente sobre PostgreSQL | 117 | 121 |
-| Construcción Docker (`mvn clean package` dentro de la imagen) | — | 1.114 |
+| Ejecución | Pruebas | Fallos, errores y omisiones |
+| --- | ---: | --- |
+| Maven `clean verify` | 1.135 | 0, 0 y 0 |
+| Suite sobre PostgreSQL | 135 | 0, 0 y 0 |
+| Construcción Docker (`mvn clean package` en la imagen) | 1.135 | 0, 0 y 0 |
 
-Estas ejecuciones terminaron con cero fallos, errores y omisiones. Dos
-regresiones fallaron sobre el código base con Groq simulado. La primera
-detectó que «mi próximo viaje» no creaba un formulario de reprogramación.
-La segunda detectó que el historial completo no entregaba el descriptor.
-Los casos pasan con la corrección. PostgreSQL también verifica la búsqueda
-manual frente al agente y las propuestas de reprogramación y cancelación
-como pasajero. El recurso UTF-8 coincide en los JAR de Maven y Docker.
+En la base `5a30642` dos reproducciones HTTP detectaron la inversión de
+permisos. El pasajero aceptado recibía `200` al cancelar el viaje completo
+y `409` al retirar su propia participación. Ambas pruebas pasan con la
+corrección. La suite de concurrencia corre en H2 y PostgreSQL y verifica
+el contador, la recuperación transaccional y los avisos. Las pruebas HTTP
+también verifican la denegación de confirmaciones globales antiguas.
 
-El Markdown pasó de 4.299 a 4.821 caracteres al excluir el salto de línea
-final, y de 4.375 a 4.906 bytes UTF-8 al incluirlo. El agente sigue enviando
-las reglas comunes y la sección del rol autenticado. La medición corresponde
-al archivo y excluye el historial, el mensaje y los esquemas de herramientas.
+El Markdown ocupa 4.944 bytes UTF-8 y está incluido en los JAR de Maven y
+Docker. El agente envía las reglas comunes y la sección del rol autenticado.
 
 Estos conteos de llamadas HTTP de chat se comprueban con el transporte real
 de Spring AI y un servidor Groq simulado.
@@ -191,6 +188,7 @@ de Spring AI y un servidor Groq simulado.
 | Reprogramar la próxima salida y completar el nuevo horario | 0 + 0 |
 | Mostrar la siguiente página de una búsqueda vigente | 0 |
 | Repetir la descarga del PDF ya preparado | 0 |
+| Solicitar un retiro individual, elegir la solicitud y confirmar | 0 |
 
 ## Sesión controlada con Groq y Whisper
 
@@ -216,7 +214,7 @@ curl.exe -sS -H "Authorization: Bearer $env:UNIRIDE_TEST_JWT" -F 'audio=@consult
 | Conductor | Cambia la hora de mi próximo viaje → 11 a. m. | `reprogramarViaje`, conserva la fecha y prepara |
 | Conductor | Modifica mi próximo viaje → 2026/11/30 a las 11:00 am | `reprogramarViaje`, conserva el viaje elegido |
 | Pasajero | Busca viajes disponibles → Muéstrame la siguiente página | `buscarViajes`, con los filtros de la consulta |
-| Pasajero aceptado | Cancela mi solicitud aceptada → Quiero cancelar el viaje completo en el que me aceptaron | Explica el retiro y luego prepara `cancelarViaje` con impacto |
+| Pasajero aceptado | Cancela mi solicitud aceptada | Prepara `cancelarSolicitud` con liberación de un cupo. El viaje sigue programado |
 | Pasajero | ¿Qué viajes salen mañana por la mañana? | `buscarViajes` |
 | Pasajero | Reserva un sitio para la salida de San Borja | `solicitarUnirse`, conserva la salida y pide compensación |
 | Pasajero | ¿Con cuánto colaboro para un viaje de Surco a la UPC con 3 pasajeros? | `sugerirContribucionViaje` |

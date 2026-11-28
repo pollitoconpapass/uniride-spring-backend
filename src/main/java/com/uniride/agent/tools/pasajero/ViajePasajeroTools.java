@@ -8,7 +8,6 @@ import com.uniride.agent.confirmation.ConfirmationService;
 import com.uniride.agent.conversation.Aclaraciones.Campo;
 import com.uniride.agent.conversation.Aclaraciones.Salida;
 import com.uniride.agent.conversation.Aclaraciones;
-import com.uniride.agent.conversation.CoordinacionConductorIntent;
 import com.uniride.agent.conversation.IntencionAclarable;
 import com.uniride.agent.dto.*;
 import com.uniride.agent.support.AgentQueryService;
@@ -136,10 +135,9 @@ public class ViajePasajeroTools {
     }
 
     @Tool(description = """
-            Prepara cancelar solicitudes propias PENDIENTES. Una solicitud aceptada no admite este retiro individual.
-            Filtra por origen, destino, día, fecha u hora si el usuario los indicó.
-            Si hay varias y el usuario no pidió cancelarlas todas, pregunta cuál.
-            La cancelación se aplica al confirmar el resumen.
+            Prepara cancelar una solicitud pendiente o una participación aceptada del pasajero.
+            Al cancelar una aceptada se libera su cupo. El viaje continúa programado.
+            Si hay varias coincidencias, Java pide elegir la solicitud. El cambio requiere confirmación.
             """)
     public OperacionResumen cancelarSolicitud(
             @ToolParam(description = "Origen", required = false) String origen,
@@ -154,29 +152,39 @@ public class ViajePasajeroTools {
         var correcciones = filtrosViaje(origen, destino, dia);
         if (!correcciones.isEmpty()) return faltantes("cancelarSolicitud", correcciones);
         try {
-            var candidatas = consultas.candidatasCancelacion(origen, destino, dia, fecha, hora);
-            Long viajeConsultado = null;
-            if (contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_CUPO)
-                    instanceof IntencionAclarable.Borrador borrador && borrador.viajeElegido() != null) {
-                viajeConsultado = borrador.viajeElegido().viajeId();
-                var elegido = viajeConsultado;
-                candidatas = candidatas.stream().filter(s -> s.viajeId().equals(elegido)).toList();
+            var turno = contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_CONTINUACION)
+                    instanceof IntencionAclarable.Continuacion continuacion ? continuacion : null;
+            var borrador = turno == null ? null : turno.borrador();
+            var seleccion = borrador == null ? null : borrador.cancelacion();
+            var elegida = seleccion == null ? null : seleccion.elegida();
+            Long viajeConsultado = elegida != null ? elegida.viajeId()
+                    : borrador != null && borrador.viajeElegido() != null ? borrador.viajeElegido().viajeId() : null;
+            EstadoSolicitud estado = Boolean.TRUE.equals(todas) ? EstadoSolicitud.PENDIENTE
+                    : seleccion == null ? null : seleccion.filtro();
+            if (estado == null && borrador != null && borrador.viajeElegido() != null)
+                estado = borrador.viajeElegido().estadoSolicitud();
+            var candidatas = consultas.candidatasCancelacion(origen, destino, dia, fecha, hora, estado, viajeConsultado);
+            if (elegida != null) {
+                if (!candidatas.contains(elegida))
+                    return new OperacionResumen(EstadoOperacion.ERROR, null,
+                            "La solicitud elegida cambió o ya no se puede cancelar. Consulta tus solicitudes y vuelve a elegir.");
+                candidatas = List.of(elegida);
             }
             if (candidatas.isEmpty()) {
-                var filtros = new CoordinacionConductorIntent.Filtros(
-                        origen, destino, fecha, hora, viajeConsultado, null, null);
-                if (!Boolean.TRUE.equals(todas) && filtros.identificaViaje() && !consultas.viajesAceptados(filtros).isEmpty())
-                    return new OperacionResumen(EstadoOperacion.SIN_CAMBIOS, null,
-                            CoordinacionConductorIntent.IMPACTO_CANCELACION_PASAJERO);
                 return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null,
-                        "No encontré solicitudes pendientes propias con esos datos.");
+                        estado == null ? "No encontré solicitudes propias cancelables con esos datos."
+                                : "No encontré solicitudes propias cancelables en estado " + estado + ".");
             }
-            if (candidatas.size() > 1 && !Boolean.TRUE.equals(todas))
-                return salidasAmbiguas("cancelarSolicitud", new OperacionResumen(EstadoOperacion.AMBIGUO, null,
-                        "Tienes varias solicitudes pendientes: " + candidatas.stream().limit(6)
-                                .map(s -> s.origen() + " → " + s.destino() + " (" + s.fecha() + " " + s.hora() + ")")
-                                .collect(Collectors.joining("; ")) + ". Indica cuál o pide cancelarlas todas."),
-                        true, candidatas.stream().map(s -> new Salida(s.origen(), s.destino(), s.fecha(), s.hora())).toList());
+            if (candidatas.size() > 1 && !Boolean.TRUE.equals(todas)) {
+                var resultado = new OperacionResumen(EstadoOperacion.AMBIGUO, null,
+                        "Encontré varias solicitudes cancelables. Indica cuál quieres cancelar.");
+                if (turno == null) return resultado;
+                if (candidatas.size() > 10) return resultado.conAclaracion(Aclaraciones.alternativa(
+                        "cancelarSolicitud", Campo.ORIGEN, Campo.DESTINO, Campo.FECHA, Campo.HORA));
+                var conOpciones = borrador.conSolicitudesCancelables(candidatas);
+                turno.actualizar().accept(conOpciones);
+                return resultado.conAclaracion(conOpciones.formularioSolicitud());
+            }
             return confirmaciones.prepararCancelacionSolicitudes(candidatas);
         } catch (CamposInvalidosException e) {
             return new OperacionResumen(EstadoOperacion.DATOS_FALTANTES, null, e.getMessage())

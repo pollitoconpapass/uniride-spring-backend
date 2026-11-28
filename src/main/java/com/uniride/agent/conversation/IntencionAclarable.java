@@ -7,6 +7,8 @@ import com.uniride.agent.conversation.Aclaraciones.Campo;
 import com.uniride.agent.dto.AclaracionAgente;
 import com.uniride.agent.dto.ViajeResumen;
 import com.uniride.agent.dto.OpcionAclaracion;
+import com.uniride.agent.dto.SolicitudResumen;
+import com.uniride.enums.EstadoSolicitud;
 import com.uniride.enums.Rol;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -45,7 +47,7 @@ public final class IntencionAclarable {
             + ")(?: (" + PERIODO_HORA + "))?\\b");
     private static final Pattern LIMITE_BUSQUEDA = Pattern.compile("\\b(hasta|a partir de) (?:las )?("
             + HORA_BUSQUEDA + "(?: " + PERIODO_HORA + ")?)\\b");
-    public static final String CONTEXTO_REPROGRAMACION = "reprogramacion";
+    public static final String CONTEXTO_CONTINUACION = "continuacionRutaOViaje";
     private static final Pattern MISMO_ORIGEN = Pattern.compile(INICIO + "(?:usa|usar|conserva|conservar) el mismo origen$");
     private static final Pattern VARIAS_ACCIONES = Pattern.compile("[.!?]\\s+\\S|\\b(?:y|e|o|luego|ademas|tambien) "
             + "(?:crea|publica|programa|reprograma|registra|modifica|edita|activa|desactiva|solicita|"
@@ -94,6 +96,11 @@ public final class IntencionAclarable {
             + "(?:solo|solamente) (?:consult\\w*|pregunt\\w*|quiero saber))\\b");
     private static final Pattern CANCELAR_TODAS = Pattern.compile("^(?:cancel\\w*) (?:todas|todos) "
             + "(?:(?:las|mis|los) )?(?:solicitudes|cupos|reservas)\\b");
+    private static final Pattern CANCELACION_PASAJERO = Pattern.compile("^(?:cancel\\w*|anul\\w*) "
+            + "(?:.*\\b)?(?:solicitud(?:es)?|reservas?|cupos?|participacion|viaje|salida)\\b");
+    private static final Pattern RETIRO = Pattern.compile(
+            "^(?:retir(?:ame|arme)|ya no (?:podre|puedo|quiero) (?:ir|viajar|participar))\\b");
+    private static final Pattern IDENTIFICADOR_INTERNO = Pattern.compile("#\\s*\\d+|\\bid\\s*[:#]?\\s*\\d+");
     private static final Pattern PEDIDO_CUPO = Pattern.compile(
             "^(?:inscrib\\w*|inscrit\\w*|registr(?:a(?:r)?me)|apunt\\w*|anot\\w*|particip\\w*|"
                     + "sumar\\w*|unir\\w*|ir|viajar|reserv\\w*|solicit\\w*|pedir|pide\\w*)\\b");
@@ -169,10 +176,18 @@ public final class IntencionAclarable {
 
     public record AjusteSalida(boolean proximo, Campo conservar, int desplazarHoras) { }
 
-    public record Reprogramacion(Borrador borrador, java.util.function.Consumer<Borrador> actualizar) { }
+    public record Continuacion(Borrador borrador, java.util.function.Consumer<Borrador> actualizar) { }
+
+    public record SeleccionSolicitud(EstadoSolicitud filtro, Map<String, SolicitudResumen> opciones,
+                                    SolicitudResumen elegida) {
+        public SeleccionSolicitud {
+            opciones = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(opciones));
+        }
+    }
 
     public record Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje,
-            Map<String, ViajeResumen> opcionesViaje, ViajeResumen viajeElegido, AjusteSalida ajuste)
+            Map<String, ViajeResumen> opcionesViaje, ViajeResumen viajeElegido, AjusteSalida ajuste,
+            SeleccionSolicitud cancelacion)
             implements AgentConversationStore.Draft {
         Borrador(Accion accion, Map<Campo, String> datos) { this(accion, datos, false); }
         Borrador(Accion accion, Map<Campo, String> datos, boolean todas) {
@@ -186,6 +201,11 @@ public final class IntencionAclarable {
         private Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje,
                          Map<String, ViajeResumen> opciones, ViajeResumen elegido) {
             this(accion, datos, todas, rutaViaje, opciones, elegido, null);
+        }
+
+        private Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje,
+                         Map<String, ViajeResumen> opciones, ViajeResumen elegido, AjusteSalida ajuste) {
+            this(accion, datos, todas, rutaViaje, opciones, elegido, ajuste, null);
         }
 
         public Borrador {
@@ -210,8 +230,35 @@ public final class IntencionAclarable {
             var estado = rutaViaje;
             if (estado != null && campos.containsKey(RUTA.id())) estado = estado.elegir(campos.get(RUTA.id()));
             var seleccionado = opcionesViaje.getOrDefault(campos.getOrDefault(VIAJE.id(), ""), viajeElegido);
+            var retiro = cancelacion;
+            if (retiro != null && campos.containsKey(SOLICITUD.id())) {
+                var elegida = retiro.opciones().get(campos.get(SOLICITUD.id()));
+                if (elegida != null) retiro = new SeleccionSolicitud(retiro.filtro(), Map.of(), elegida);
+            }
             return new Borrador(accion, valores, todas, estado,
-                    seleccionado == null ? opcionesViaje : Map.of(), seleccionado, ajuste);
+                    seleccionado == null ? opcionesViaje : Map.of(), seleccionado, ajuste, retiro);
+        }
+
+        public Borrador conSolicitudesCancelables(List<SolicitudResumen> candidatas) {
+            var opciones = new LinkedHashMap<String, SolicitudResumen>();
+            candidatas.forEach(s -> opciones.put(java.util.UUID.randomUUID().toString(), s));
+            return conCancelacion(new SeleccionSolicitud(cancelacion == null ? null : cancelacion.filtro(), opciones, null));
+        }
+
+        private Borrador conCancelacion(SeleccionSolicitud seleccion) {
+            return new Borrador(accion, datos, todas, rutaViaje, opcionesViaje, viajeElegido, ajuste, seleccion);
+        }
+
+        public AclaracionAgente formularioSolicitud() {
+            var opciones = new ArrayList<OpcionAclaracion>();
+            cancelacion.opciones().forEach((id, s) -> {
+                String trayecto = s.origen() + " → " + s.destino();
+                String etiqueta = "Solicitud " + (opciones.size() + 1) + " · " + s.estado()
+                        + " · " + s.fecha() + " " + s.hora();
+                if (AclaracionAgente.textoSeguro(trayecto, 85)) etiqueta += " · " + trayecto;
+                opciones.add(new OpcionAclaracion(id, etiqueta));
+            });
+            return Aclaraciones.crear(accion.herramienta, SOLICITUD.conOpciones(opciones)).conOpcionesRapidas();
         }
 
         Borrador conAjuste(AjusteSalida nuevo) {
@@ -256,12 +303,20 @@ public final class IntencionAclarable {
                 var ruta = lecturas.rutas().getFirst();
                 return conRutaViaje(SeleccionRutaViaje.Estado.desdeConsulta(ruta));
             }
-            if (accion == Accion.CANCELAR && datos.isEmpty() && !todas
-                    && lecturas.solicitudes().size() == 1 && texto.matches(".*\\b(?:esa|esta|dicha) solicitud\\b.*")) {
-                var viaje = lecturas.solicitudes().getFirst();
-                var filtros = continuar(Map.of(ORIGEN.id(), viaje.origen(), DESTINO.id(), viaje.destino(),
-                        FECHA.id(), viaje.fecha().toString(), HORA.id(), viaje.hora().toString()));
-                return new Borrador(accion, filtros.datos(), false, null, Map.of(), viaje);
+            if (accion == Accion.CANCELAR && viajeElegido == null && datos.isEmpty() && !todas
+                    && cancelacion != null && cancelacion.elegida() == null && cancelacion.opciones().isEmpty()) {
+                var recientes = lecturas.solicitudes();
+                var referencias = new LinkedHashMap<String, ViajeResumen>();
+                recientes.forEach(v -> referencias.put(v.viajeId().toString(), v));
+                String ordinal = texto.replaceFirst("^.*?\\b(?:a |de |en )?(?:la|el) (?=(?:opcion|[a-z]+[oa] opcion)\\b)", "");
+                String referencia = referencias.isEmpty() ? null
+                        : Aclaraciones.EnvioAclaracion.valorSeleccionado(campoViaje(referencias), ordinal);
+                if (referencia == null && recientes.size() == 1
+                        && texto.matches(".*\\b(?:es[ea]|est[ea]|dich[oa]) (?:viaje|salida|solicitud|reserva)\\b.*")) {
+                    referencia = recientes.getFirst().viajeId().toString();
+                }
+                if (referencia != null)
+                    return new Borrador(accion, datos, false, null, Map.of(), referencias.get(referencia), null, cancelacion);
             }
             if (accion == Accion.REPROGRAMAR && viajeElegido == null && opcionesViaje.isEmpty()
                     && lecturas.viajes().size() == 1 && (ajuste == null || !ajuste.proximo())
@@ -370,9 +425,48 @@ public final class IntencionAclarable {
         return VIAJE.conOpciones(etiquetas);
     }
 
+    public static Borrador retiroPasajero(String mensaje, Clock clock) {
+        if (!esRetiroPasajero(mensaje)) return null;
+        var datos = extraer(mensaje, Accion.CANCELAR.campos, clock);
+        return borradorCancelacion(datos, PETICION.matcher(normalizar(mensaje)).replaceFirst(""));
+    }
+
+    private static boolean esRetiroPasajero(String mensaje) {
+        String texto = normalizar(mensaje);
+        String peticion = PETICION.matcher(texto).replaceFirst("");
+        boolean retiro = RETIRO.matcher(peticion).find();
+        return (retiro || CANCELACION_PASAJERO.matcher(peticion).find())
+                && !esCancelacionGlobal(mensaje) && !VARIAS_ACCIONES.matcher(texto).find()
+                && !IDENTIFICADOR_INTERNO.matcher(texto).find()
+                && !(retiro ? RECHAZO.matcher(RETIRO.matcher(peticion).replaceFirst("")).find() : bloqueaPreparacion(mensaje))
+                && (!mensaje.contains("?") || PETICION_EN_PREGUNTA.matcher(texto).find());
+    }
+
+    public static boolean esCancelacionGlobal(String mensaje) {
+        String peticion = PETICION.matcher(normalizar(mensaje)).replaceFirst("");
+        return CANCELACION_PASAJERO.matcher(peticion).find()
+                && peticion.matches(".*\\b(?:viaje|salida)\\b.*")
+                && peticion.matches(".*\\b(?:complet[oa]|para tod[oa]s|a tod[oa]s|tod[oa] (?:el viaje|la salida))\\b.*");
+    }
+
+    private static Borrador borradorCancelacion(Map<Campo, String> datos, String peticion) {
+        EstadoSolicitud estado = estadoDeSolicitud(peticion);
+        boolean todas = (estado == null || estado == EstadoSolicitud.PENDIENTE) && CANCELAR_TODAS.matcher(peticion).find();
+        return new Borrador(Accion.CANCELAR, datos, todas)
+                .conCancelacion(new SeleccionSolicitud(estado, Map.of(), null));
+    }
+
+    private static EstadoSolicitud estadoDeSolicitud(String texto) {
+        if (texto.matches(".*\\baceptad[oa]s?\\b.*")) return EstadoSolicitud.ACEPTADA;
+        if (texto.matches(".*\\brechazad[oa]s?\\b.*")) return EstadoSolicitud.RECHAZADA;
+        if (texto.matches(".*\\bcancelad[oa]s?\\b.*")) return EstadoSolicitud.CANCELADA;
+        return texto.matches(".*\\bpendientes?\\b.*") ? EstadoSolicitud.PENDIENTE : null;
+    }
+
     public static Borrador inicioLocal(String mensaje, Contexto anterior, Clock clock) {
         Accion accion = detectar(mensaje, anterior);
         if (accion == null) return null;
+        if (accion == Accion.CANCELAR) return retiroPasajero(mensaje, clock);
         String texto = normalizar(MERIDIANO.matcher(mensaje).replaceAll("$1m"));
         if (CAMBIAR_HORA.matcher(texto).matches() && anterior != null && anterior.origen() != null
                 && anterior.fecha() != null && anterior.hora() != null
@@ -422,8 +516,11 @@ public final class IntencionAclarable {
             var valor = validar(campo, dato.toString(), clock);
             if (valor != null && figuraComoCampo(campo, valor, texto)) datos.put(campo, valor);
         }
-        var borrador = new Borrador(accion, datos, accion == Accion.CANCELAR
-                && CANCELAR_TODAS.matcher(PETICION.matcher(texto).replaceFirst("")).find());
+        if (accion == Accion.CANCELAR) {
+            if (!esRetiroPasajero(clausula.texto())) return null;
+            return borradorCancelacion(datos, PETICION.matcher(texto).replaceFirst(""));
+        }
+        var borrador = new Borrador(accion, datos);
         return ajuste == null ? borrador : borrador.conAjuste(ajuste);
     }
 
@@ -452,6 +549,8 @@ public final class IntencionAclarable {
             if (accion == null && Accion.UNIRSE.herramienta.equals(herramienta) && esPeticionDeCupo(frase)) {
                 accion = Accion.UNIRSE;
             }
+            if (accion == null && Accion.CANCELAR.herramienta.equals(herramienta) && esRetiroPasajero(frase))
+                accion = Accion.CANCELAR;
             if (accion == null) continue;
             if (seleccion != null || accion.rol != rol || !accion.herramienta.equals(herramienta)) return null;
             seleccion = new Clausula(accion, frase);
@@ -482,6 +581,19 @@ public final class IntencionAclarable {
 
     public static Borrador continuar(String mensaje, Borrador borrador, AclaracionAgente esquema, Contexto contexto, Clock clock) {
         if (borrador == null || esquema == null) return null;
+        if (borrador.cancelacion() != null && !borrador.cancelacion().opciones().isEmpty() && !cambiaDeTema(mensaje)) {
+            var selector = esquema.campos().getFirst();
+            String opcion = Aclaraciones.EnvioAclaracion.valorSeleccionado(selector, mensaje);
+            if (opcion == null) {
+                String texto = normalizar(mensaje);
+                EstadoSolicitud estado = estadoDeSolicitud(texto);
+                var posibles = borrador.cancelacion().opciones().entrySet().stream()
+                        .filter(e -> estado == e.getValue().estado() || estado == null)
+                        .filter(e -> menciona(texto, e.getValue().origen()) || estado != null).toList();
+                if (posibles.size() == 1) opcion = posibles.getFirst().getKey();
+            }
+            return opcion == null ? null : borrador.continuar(Map.of(SOLICITUD.id(), opcion));
+        }
         if (!borrador.opcionesViaje().isEmpty() && !cambiaDeTema(mensaje)) {
             var selector = esquema.campos().stream().filter(c -> c.id().equals(VIAJE.id())).findFirst().orElse(null);
             String referencia = selector == null ? null : Aclaraciones.EnvioAclaracion.valorSeleccionado(selector, mensaje);

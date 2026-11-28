@@ -15,6 +15,7 @@ import com.uniride.enums.TipoPenalidad;
 import com.uniride.exceptions.BusinessException;
 import com.uniride.exceptions.CamposInvalidosException;
 import com.uniride.exceptions.NoPermitidoException;
+import com.uniride.enums.Rol;
 import com.uniride.exceptions.ResourceNotFoundException;
 import com.uniride.mappers.ViajeMapper;
 import com.uniride.repositories.PenalidadRepository;
@@ -481,12 +482,11 @@ public class ViajeService {
         return viajeMapper.toViajeRespuesta(cancelado, mensajeActor);
     }
 
-    public void autorizarCancelacion(Viaje viaje, Usuario usuario) {
-        if (viaje.getRuta().getConductor().getId().equals(usuario.getId())
-                || viaje.getCanceladoPor() != null && viaje.getCanceladoPor().getId().equals(usuario.getId())
-                || solicitudRepository.existsByViajeIdAndPasajeroIdAndEstadoIn(
-                        viaje.getId(), usuario.getId(), List.of(EstadoSolicitud.ACEPTADA))) return;
-        throw new NoPermitidoException("Solo el conductor o un pasajero con solicitud aceptada puede cancelar el viaje");
+    private void autorizarCancelacion(Viaje viaje, Usuario usuario) {
+        if (usuario.getRolPrincipal() != Rol.CONDUCTOR
+                || !viaje.getRuta().getConductor().getId().equals(usuario.getId())) {
+            throw new NoPermitidoException("Solo el conductor propietario puede cancelar el viaje");
+        }
     }
 
     private Duration validarCancelacion(Viaje viaje, LocalDateTime ahora) {

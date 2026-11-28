@@ -98,6 +98,7 @@ public final class Aclaraciones {
         PDF_TIPO("tipo", "Rol del historial", SELECT, null), PDF_PERIODO("periodo", "Período", TEXT, 120),
         PDF_ANIO("anio", "Año", NUMBER, null),
         VIAJE("viaje", "Viaje disponible", SELECT, null),
+        SOLICITUD("solicitud", "Solicitud propia", SELECT, null),
         CURSO("curso", "Curso de tu horario", SELECT, null),
         ACCION_CURSO("accionCurso", "Acción para ese curso", SELECT, null),
         NOMBRE_CURSO("nombreCurso", "Nombre del curso", TEXT, 120),

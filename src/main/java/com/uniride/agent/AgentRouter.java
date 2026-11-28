@@ -98,7 +98,7 @@ public class AgentRouter {
                     action.herramienta());
         }
         for (var action : CoordinacionConductorIntent.Accion.values()) {
-            register(catalog, action == CoordinacionConductorIntent.Accion.CANCELAR ? Scope.SHARED : Scope.CONDUCTOR,
+            register(catalog, Scope.CONDUCTOR,
                     action.tipo() == null ? Access.READ : Access.PREPARE,
                     Context.COORDINATION, action.herramienta());
         }
@@ -221,8 +221,6 @@ public class AgentRouter {
         }
 
         void procesar(CoordinacionConductorIntent.Pedido pedido) {
-            if (rolUsuario == Rol.PASAJERO)
-                pedido = pedido.conSolicitudesRecientes(mensajeUsuario, lecturasAnteriores.solicitudes());
             coordinacion = new CoordinacionConductorIntent.Turno(pedido);
             if (pedido.problema() != null) {
                 solicitudBloqueada = pedido.problema();
@@ -427,14 +425,15 @@ public class AgentRouter {
                 return responderSinEjecutar(key, resultado.detalle());
             }
             var borrador = seleccion == null ? rutaOViaje : seleccion;
-            if (borrador != null && borrador.accion() == IntencionAclarable.Accion.REPROGRAMAR
-                    && name.equals(borrador.accion().herramienta())) {
+            boolean continua = borrador != null && name.equals(borrador.accion().herramienta())
+                    && (borrador.accion() == IntencionAclarable.Accion.REPROGRAMAR
+                    || borrador.accion() == IntencionAclarable.Accion.CANCELAR);
+            if (continua) {
                 rutaOViaje = borrador;
-                context = new ToolContext(Map.of(IntencionAclarable.CONTEXTO_REPROGRAMACION,
-                        new IntencionAclarable.Reprogramacion(borrador, estado -> rutaOViaje = estado)));
+                context = new ToolContext(Map.of(IntencionAclarable.CONTEXTO_CONTINUACION,
+                        new IntencionAclarable.Continuacion(borrador, estado -> rutaOViaje = estado)));
             } else if (borrador != null && name.equals(borrador.accion().herramienta())
-                    && (borrador.accion() == IntencionAclarable.Accion.UNIRSE
-                    || borrador.accion() == IntencionAclarable.Accion.CANCELAR)) {
+                    && borrador.accion() == IntencionAclarable.Accion.UNIRSE) {
                 context = new ToolContext(Map.of(IntencionAclarable.CONTEXTO_CUPO, borrador));
             }
             if ("eliminarCurso".equals(name)) {
@@ -458,7 +457,7 @@ public class AgentRouter {
             }
             if (seleccionRuta != null) {
                 rutaOViaje = borrador.conRutaViaje(seleccionRuta.estado());
-            } else if (seleccion != null && seleccion.accion() != IntencionAclarable.Accion.REPROGRAMAR) {
+            } else if (seleccion != null && !continua) {
                 rutaOViaje = seleccion;
             }
             if (data instanceof ObjectNode objeto && objeto.has("aclaracion")) {
@@ -512,7 +511,7 @@ public class AgentRouter {
                 }
                 case COORDINATION -> {
                     if (proveedor) {
-                        var pedido = CoordinacionConductorIntent.desdeTool(name, mensajeUsuario, coordinacionAnterior, rolUsuario, reloj);
+                        var pedido = CoordinacionConductorIntent.desdeTool(name, mensajeUsuario, coordinacionAnterior, reloj);
                         if (pedido.problema() != null) {
                             solicitudBloqueada = pedido.problema();
                             yield null;

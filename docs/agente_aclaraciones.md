@@ -320,7 +320,7 @@ Si la ruta seleccionada cambió o dejó de estar disponible, el agente solicita 
 | `crearViaje` | Ruta propia, fecha y hora |
 | `reprogramarViaje` | Identificación de la salida, nueva fecha y nueva hora |
 | `solicitarUnirse` | Datos de la salida y preferencia entre `DINERO`, `GASOLINA` y `FAVOR` |
-| `cancelarSolicitud` | Filtros que distingan solicitudes pendientes propias |
+| `cancelarSolicitud` | Selector `solicitud` con referencias opacas a solicitudes propias pendientes o aceptadas. Los textos muestran origen, destino, horario y estado. Si hay más de diez coincidencias, se piden filtros para acotar la búsqueda |
 | `registrarMetodoCompensacion` | Tipo y descripción |
 | `actualizarMetodoCompensacion` | Identificación del método y nuevo tipo o descripción |
 | `cambiarEstadoMetodoCompensacion` | Identificación del método a activar o desactivar |

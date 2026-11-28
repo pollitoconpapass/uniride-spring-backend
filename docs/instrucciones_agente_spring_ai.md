@@ -185,6 +185,8 @@ Cada integrante debe añadir sus futuras tools sobre estos contratos, con DTO pr
 La reprogramación usa los mismos selectores y validadores del agente. La
 salida que se va a cambiar y el nuevo horario se conservan por separado.
 En búsqueda, Java descarta filtros del modelo sin respaldo en la petición.
-La cancelación global es compartida y requiere consentimiento inequívoco
-del pasajero aceptado y confirmación del impacto. El historial completo
+La cancelación global del viaje requiere rol de conductor propietario y
+confirmación del impacto. El pasajero usa `cancelarSolicitud` para retirar
+su solicitud pendiente o aceptada. Java verifica de nuevo su estado bajo
+bloqueo al confirmar la propuesta. El historial completo
 genera un descriptor sin fechas, que puede retomarse localmente.
