@@ -137,11 +137,31 @@ public final class CoordinacionConductorIntent {
             String motivo, List<Long> solicitudesElegidas, String problema) {
         Pedido conFiltros(Filtros nuevos) { return new Pedido(accion, nuevos, estado, 0, motivo, solicitudesElegidas, null); }
         Pedido siguientePagina() { return new Pedido(accion, filtros, estado, pagina + 1, motivo, solicitudesElegidas, null); }
+
+        public Pedido conSolicitudesRecientes(String mensaje, List<com.uniride.agent.dto.ViajeResumen> recientes) {
+            if (problema != null || accion != Accion.CANCELAR || filtros.identificaViaje() || recientes.isEmpty()) return this;
+            String texto = normalizar(mensaje);
+            var ordinal = Pattern.compile("\\b(" + String.join("|", ORDINALES) + ")[oa] (?:opcion|viaje|salida)\\b")
+                    .matcher(texto);
+            if (ordinal.find()) {
+                int indice = ORDINALES.indexOf(ordinal.group(1));
+                if (indice >= recientes.size())
+                    return CoordinacionConductorIntent.problema(accion, "No hay una opción con esa posición.");
+                return conFiltros(filtros.elegirViaje(recientes.get(indice).viajeId()));
+            }
+            if (recientes.size() == 1 && REFERENCIA_VIAJE.matcher(texto).find())
+                return conFiltros(filtros.elegirViaje(recientes.getFirst().viajeId()));
+            return this;
+        }
     }
 
     public record Sesion(Pedido pedido, Long viajeId, Long solicitudId, boolean hayMas) { }
 
     public static final String CONTEXTO = CoordinacionConductorIntent.class.getName();
+    public static final String IMPACTO_CANCELACION_PASAJERO = "Una solicitud aceptada no se puede retirar individualmente. "
+            + "Cancelar el viaje completo afecta a todas las personas, cancela las solicitudes pendientes y aceptadas, "
+            + "libera los cupos, envía avisos y puede generar una penalidad. "
+            + "Si deseas realizar esa operación, pide cancelar el viaje completo.";
 
     public static final class Turno {
         private final Pedido pedido;
@@ -185,11 +205,29 @@ public final class CoordinacionConductorIntent {
         ConfirmationIntent decision = ConfirmationIntent.classify(mensaje);
         if (decision == ConfirmationIntent.CONFIRMAR || decision == ConfirmationIntent.CANCELAR) return null;
         if (decision == ConfirmationIntent.AMBIGUA && texto.matches("^(?:si|confirmo|no)\\b.*")) return null;
+        if (rol == Rol.PASAJERO && !IntencionAclarable.bloqueaPreparacion(mensaje)) {
+            boolean cancela = orden(texto, "cancel|anul");
+            boolean viaje = texto.matches(".*\\b(?:viaje|salida)\\b.*");
+            boolean solicitud = texto.matches(".*\\b(?:solicitud|reserva|cupo)\\b.*");
+            if (cancela && viaje && !solicitud && texto.matches(".*\\b(?:complet[oa]|para todos)\\b.*")
+                    && !COMPUESTA.matcher(texto).find() && !NEGACION.matcher(texto).find()) {
+                try {
+                    return pedido(Accion.CANCELAR, mensaje, texto, anterior, clock, null, List.of());
+                } catch (DateTimeException | NumberFormatException invalido) {
+                    return problema(Accion.CANCELAR, "Indica una fecha u hora válida para identificar el viaje.");
+                }
+            }
+            if (cancela && (viaje && !solicitud || texto.matches(".*\\baceptad[oa]s?\\b.*"))
+                    || texto.matches("^(?:ya no podre (?:ir|viajar)|(?:quiero )?retirarme(?: de .*)?)$")) {
+                return problema(Accion.CANCELAR, IMPACTO_CANCELACION_PASAJERO);
+            }
+        }
         var motivo = MOTIVO.matcher(mensaje.strip());
         String peticion = motivo.find() ? mensaje.strip().substring(0, motivo.start()) : mensaje;
         String intencion = normalizar(peticion);
         for (var accion : Accion.values()) {
             if (!accion.peticion.matcher(intencion).find()) continue;
+            if (rol == Rol.PASAJERO && accion == Accion.CANCELAR) return null;
             if (rol != Rol.CONDUCTOR && (accion == Accion.LISTAR || accion == Accion.DETALLE)
                     && !intencion.matches(".*\\b(?:recibidas?|pasajer[oa]|quien(?:es)?)\\b.*")) return null;
             if (accion.tipo != null && (NEGACION.matcher(intencion).find() || COMPUESTA.matcher(intencion).find()
@@ -230,11 +268,13 @@ public final class CoordinacionConductorIntent {
         }
     }
 
-    public static Pedido desdeTool(String nombre, String mensaje, Sesion anterior, Clock reloj) {
+    public static Pedido desdeTool(String nombre, String mensaje, Sesion anterior, Rol rol, Clock reloj) {
         var accion = Arrays.stream(Accion.values()).filter(a -> a.herramienta().equals(nombre)).findFirst().orElseThrow();
-        var local = resolver(mensaje, null, null, anterior, Rol.CONDUCTOR, reloj);
+        var local = resolver(mensaje, null, null, anterior, rol, reloj);
         if (local != null) return local.accion() == accion ? local : problema(accion,
                 "Indica cuál de las acciones del conductor quieres realizar.");
+        if (rol == Rol.PASAJERO && accion == Accion.CANCELAR)
+            return problema(accion, IMPACTO_CANCELACION_PASAJERO);
 
         var motivo = MOTIVO.matcher(mensaje.strip());
         String peticion = motivo.find() ? mensaje.strip().substring(0, motivo.start()) : mensaje;

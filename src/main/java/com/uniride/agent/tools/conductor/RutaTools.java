@@ -51,7 +51,7 @@ public class RutaTools {
     public List<RutaResumen> consultarMisRutas() { return consultarMisRutas(null).items(); }
 
     @Tool(description = """
-            Prepara una ruta propia para confirmación. NO publica ni modifica datos de negocio.
+            Prepara crear, publicar o registrar una ruta propia. Admite campos faltantes y requiere confirmación.
             El destino es la universidad del perfil. Devuelve confirmacion con resumen e identificador.
             La propuesta requiere una decisión explícita del usuario procesada por el servidor.
             """)

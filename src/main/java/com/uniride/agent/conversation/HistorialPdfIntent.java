@@ -190,8 +190,13 @@ public final class HistorialPdfIntent {
     }
 
     public static Solicitud continuar(String mensaje, Solicitud pendiente, Clock clock) {
-        if (pendiente == null || pendiente.borrador() == null) return null;
+        if (pendiente == null) return null;
         String texto = PUNTUACION.matcher(normalizar(mensaje).strip()).replaceAll("").strip();
+        if (pendiente.filtros() != null) {
+            return texto.matches("(?:solicito la descarga|descargalo|dame el pdf|quiero descargarlo)")
+                    ? pendiente : null;
+        }
+        if (pendiente.borrador() == null) return null;
         var campo = CAMPO_RESPONDIDO.matcher(texto);
         if (campo.matches()) {
             String id = switch (texto.substring(0, texto.indexOf(':')).strip()) {
@@ -326,7 +331,8 @@ public final class HistorialPdfIntent {
 
         String expresion = PREFIJO_PERIODO.matcher(periodo).replaceFirst("");
         return switch (expresion) {
-            case "", "todo", "todo mi historial" -> listo(null, null, tipo);
+            case "", "todo", "completo", "sin filtros", "completo sin filtros", "todo mi historial" ->
+                    listo(null, null, tipo);
             case "mes pasado", "mes calendario pasado" -> mesCompleto(YearMonth.from(hoy).minusMonths(1), tipo);
             case "este mes" -> listo(hoy.withDayOfMonth(1), hoy, tipo);
             case "ultimos 30 dias" -> listo(hoy.minusDays(29), hoy, tipo);

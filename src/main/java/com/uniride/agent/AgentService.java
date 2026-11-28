@@ -106,7 +106,8 @@ public class AgentService {
             var coordinacion = CoordinacionConductorIntent.resolver(message, campos, activa, contexto.coordinacion(),
                     usuario.getRolPrincipal(), clock);
             if (coordinacion != null) {
-                if (usuario.getRolPrincipal() != Rol.CONDUCTOR)
+                if (usuario.getRolPrincipal() != Rol.CONDUCTOR
+                        && coordinacion.accion() != CoordinacionConductorIntent.Accion.CANCELAR)
                     throw new NoPermitidoException("Esta acción requiere el rol CONDUCTOR.");
                 lease.descartarReferenciaConfirmacion();
                 lease.limpiarContinuacion();
@@ -137,13 +138,15 @@ public class AgentService {
                     : HistorialPdfIntent.continuar(message, activa == null || coincideHistorial ? anteriorPdf : null, clock)
                     : coincideHistorial ? HistorialPdfIntent.continuarCampos(campos, anteriorPdf, clock) : null;
             boolean coincideRuta = borradorRuta != null && esFormulario(activa, borradorRuta.accion().herramienta());
-            var rutaOViaje = campos == null ? IntencionAclarable.inicioLocal(message, ultimoContexto, clock)
-                    : coincideRuta ? borradorRuta.continuar(campos) : null;
+            var rutaOViaje = campos != null && coincideRuta ? borradorRuta.continuar(campos) : null;
             boolean reanudacionRuta = false;
             if (rutaOViaje == null && campos == null && decision == ConfirmationIntent.OTRA && coincideRuta
                     && contribucion == null && historial == null) {
                 rutaOViaje = IntencionAclarable.continuar(message, borradorRuta, activa, ultimoContexto, clock);
                 reanudacionRuta = rutaOViaje != null;
+            }
+            if (rutaOViaje == null && campos == null) {
+                rutaOViaje = IntencionAclarable.inicioLocal(message, ultimoContexto, clock);
             }
             boolean coincideMetodo = activa != null && CompensationIntent.corresponde(activa.operacion(), borradorMetodo);
             var compensation = campos == null ? CompensationIntent.classify(message,
@@ -209,7 +212,7 @@ public class AgentService {
         }
         response = response.withConversationId(lease.id());
         if (response.resultados().stream().noneMatch(r -> List.of("buscarViajes", "consultarMisSolicitudes",
-                "consultarMisRutas").contains(r.tipo())))
+                "consultarMisRutas", "consultarMisViajes").contains(r.tipo())))
             lease.guardarLecturas(new AgentConversationStore.Lecturas(List.of(), List.of(), List.of()));
         boolean cambioPersonal = contexto.cambio() != null || response.resultados().stream()
                 .map(resultado -> AgentRouter.capabilities().get(resultado.tipo())).filter(java.util.Objects::nonNull)
@@ -380,6 +383,12 @@ public class AgentService {
                 turn.consultOwnMethods();
                 return turn.response("");
             }
+            boolean buscarSalidas = IntencionAclarable.esBusquedaViajes(message);
+            if (role == Rol.PASAJERO && IntencionAclarable.pasoPaginaBusqueda(message) != 0
+                    && !lease.lecturas().filtrosBusqueda().isEmpty() && turn.tieneHerramienta("buscarViajes")) {
+                turn.buscarSalidas();
+                return turn.response("");
+            }
             var reportes = AgentReportIntent.classify(message);
             if (reportes.contains(AgentReportIntent.RANKING) && role != Rol.CONDUCTOR) {
                 throw new NoPermitidoException("Esta consulta requiere el rol CONDUCTOR.");
@@ -389,7 +398,10 @@ public class AgentService {
             if (!turn.hasResults() && reportes.isEmpty() && historial == null
                     && !POSIBLE_SOLICITUD_COMPUESTA.matcher(message).find()) {
                 var borrador = IntencionAclarable.siFaltanDatos(message, role, clock);
-                if (borrador != null && turn.tieneHerramienta(borrador.accion().herramienta())) turn.procesar(borrador);
+                if (buscarSalidas && role != Rol.PASAJERO)
+                    return soloMensaje("La búsqueda de salidas disponibles requiere el rol PASAJERO.");
+                if (buscarSalidas && turn.tieneHerramienta("buscarViajes")) turn.buscarSalidas();
+                else if (borrador != null && turn.tieneHerramienta(borrador.accion().herramienta())) turn.procesar(borrador);
                 else turn.completarSolicitudSinTool();
                 if (!turn.hasResults()) LOG.debug("Agente rol={} decisión=sin_resultado_ni_aclaracion_java", role);
             }
@@ -422,7 +434,8 @@ public class AgentService {
                 lease.guardarContribucion(turn.siguienteContribucion());
             }
             if (turn.coordinacion() != null) lease.guardarCoordinacion(turn.coordinacion());
-            if (turn.historial() != null && turn.historial().aclaracionEstructurada() != null)
+            if (turn.historial() != null && (turn.historial().aclaracionEstructurada() != null
+                    || turn.tieneResultado("prepararDescargaHistorialPdf")) && !turn.propuestaPendiente())
                 lease.guardarHistorial(turn.historial());
             lease.guardarBorrador(CompensationIntent.afterResponse(turn.compensacion(), turn.operacion()));
             if (turn.cambioPersonal() != null) lease.guardarBorradorActivo(turn.cambioPersonal());

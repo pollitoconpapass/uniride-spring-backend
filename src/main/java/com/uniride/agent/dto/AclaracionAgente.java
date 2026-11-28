@@ -16,7 +16,7 @@ public record AclaracionAgente(int version, UUID id, String operacion, String co
                     "zonasSinParada", "notaContribucion")),
             Map.entry("eliminarRuta", List.of("origenActual", "destinoActual")),
             Map.entry("crearViaje", List.of("ruta", "origen", "destino", "fecha", "hora")),
-            Map.entry("reprogramarViaje", List.of("origen", "destino", "dia", "fecha", "hora", "nuevaFecha", "nuevaHora")),
+            Map.entry("reprogramarViaje", List.of("viaje", "origen", "destino", "dia", "fecha", "hora", "nuevaFecha", "nuevaHora")),
             Map.entry("solicitarUnirse", List.of("viaje", "origen", "destino", "dia", "fecha", "hora", "compensacion")),
             Map.entry("cancelarSolicitud", List.of("origen", "destino", "dia", "fecha", "hora")),
             Map.entry("consultarDetalleSolicitudRecibida", List.of("solicitud")),

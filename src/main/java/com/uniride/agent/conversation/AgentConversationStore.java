@@ -108,11 +108,17 @@ public class AgentConversationStore {
         public CambioPersonal { argumentos = Map.copyOf(argumentos); }
     }
 
-    public record Lecturas(List<ViajeResumen> viajes, List<RutaResumen> rutas, List<ViajeResumen> solicitudes) {
+    public record Lecturas(List<ViajeResumen> viajes, List<RutaResumen> rutas, List<ViajeResumen> solicitudes,
+                           Map<String, Object> filtrosBusqueda) {
+        public Lecturas(List<ViajeResumen> viajes, List<RutaResumen> rutas, List<ViajeResumen> solicitudes) {
+            this(viajes, rutas, solicitudes, Map.of());
+        }
+
         public Lecturas {
             viajes = salidasValidas(viajes);
             rutas = rutas.stream().limit(10).toList();
             solicitudes = salidasValidas(solicitudes);
+            filtrosBusqueda = Map.copyOf(filtrosBusqueda);
         }
 
         private static List<ViajeResumen> salidasValidas(List<ViajeResumen> valores) {

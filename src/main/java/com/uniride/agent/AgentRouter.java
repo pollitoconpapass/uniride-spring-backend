@@ -98,7 +98,8 @@ public class AgentRouter {
                     action.herramienta());
         }
         for (var action : CoordinacionConductorIntent.Accion.values()) {
-            register(catalog, Scope.CONDUCTOR, action.tipo() == null ? Access.READ : Access.PREPARE,
+            register(catalog, action == CoordinacionConductorIntent.Accion.CANCELAR ? Scope.SHARED : Scope.CONDUCTOR,
+                    action.tipo() == null ? Access.READ : Access.PREPARE,
                     Context.COORDINATION, action.herramienta());
         }
         register(catalog, Scope.PASAJERO, Access.READ, Context.NONE, "buscarViajes", "consultarMisSolicitudes");
@@ -149,9 +150,9 @@ public class AgentRouter {
         private int calls;
         private final List<ResultadoAgente> results = new ArrayList<>();
         private final Map<String, String> receipts = new HashMap<>();
-        private final List<ViajeResumen> viajes = new ArrayList<>();
-        private final List<RutaResumen> rutas = new ArrayList<>();
-        private final List<MetodoCompensacionResumen> metodos = new ArrayList<>();
+        private final Set<ViajeResumen> viajes = new java.util.LinkedHashSet<>();
+        private final Set<RutaResumen> rutas = new java.util.LinkedHashSet<>();
+        private final Set<MetodoCompensacionResumen> metodos = new java.util.LinkedHashSet<>();
         private OperacionResumen operation;
         private AclaracionAgente camposOperacion;
         private ContribucionResultado contribucion;
@@ -170,6 +171,7 @@ public class AgentRouter {
         private AclaracionAgente aclaracionActiva;
         private boolean aclaracionContextual;
         private AgentConversationStore.Lecturas lecturasAnteriores = new AgentConversationStore.Lecturas(List.of(), List.of(), List.of());
+        private Map<String, Object> filtrosBusqueda = Map.of();
         private List<ViajeResumen> viajesEncontrados = List.of();
         private List<ViajeResumen> solicitudesEncontradas = List.of();
         private AgentConversationStore.CambioPersonal personal;
@@ -199,7 +201,8 @@ public class AgentRouter {
 
         void referenciasDeBusqueda(AgentConversationStore.Lecturas anteriores) { lecturasAnteriores = anteriores; }
         AgentConversationStore.Lecturas lecturas() {
-            return new AgentConversationStore.Lecturas(viajesEncontrados, rutas, solicitudesEncontradas);
+            return new AgentConversationStore.Lecturas(viajesEncontrados, List.copyOf(rutas), solicitudesEncontradas,
+                    filtrosBusqueda);
         }
 
         boolean tieneHerramienta(String nombre) {
@@ -218,6 +221,8 @@ public class AgentRouter {
         }
 
         void procesar(CoordinacionConductorIntent.Pedido pedido) {
+            if (rolUsuario == Rol.PASAJERO)
+                pedido = pedido.conSolicitudesRecientes(mensajeUsuario, lecturasAnteriores.solicitudes());
             coordinacion = new CoordinacionConductorIntent.Turno(pedido);
             if (pedido.problema() != null) {
                 solicitudBloqueada = pedido.problema();
@@ -304,6 +309,10 @@ public class AgentRouter {
             recoverRead(OWN_METHODS);
         }
 
+        void buscarSalidas() {
+            execute(callback("buscarViajes"), NO_ARGUMENTS, EMPTY_CONTEXT);
+        }
+
         synchronized void recoverReports(Set<AgentReportIntent> requested) {
             for (AgentReportIntent report : requested) {
                 recoverRead(report.toolName());
@@ -360,6 +369,12 @@ public class AgentRouter {
             };
             boolean noArguments = contextual || AgentReportIntent.isReportTool(name);
             Object arguments = noArguments ? null : mapper.readValue(input, Object.class);
+            Map<String, Object> busqueda = null;
+            if ("buscarViajes".equals(name)) {
+                busqueda = filtrosDeBusqueda(arguments);
+                arguments = busqueda;
+                input = mapper.writeValueAsString(busqueda);
+            }
             IntencionAclarable.Borrador seleccion = null;
             if (proveedor && info.context() == Context.ROUTE_OR_TRIP) {
                 seleccion = IntencionAclarable.desdeTool(name,
@@ -412,7 +427,12 @@ public class AgentRouter {
                 return responderSinEjecutar(key, resultado.detalle());
             }
             var borrador = seleccion == null ? rutaOViaje : seleccion;
-            if (borrador != null && name.equals(borrador.accion().herramienta())
+            if (borrador != null && borrador.accion() == IntencionAclarable.Accion.REPROGRAMAR
+                    && name.equals(borrador.accion().herramienta())) {
+                rutaOViaje = borrador;
+                context = new ToolContext(Map.of(IntencionAclarable.CONTEXTO_REPROGRAMACION,
+                        new IntencionAclarable.Reprogramacion(borrador, estado -> rutaOViaje = estado)));
+            } else if (borrador != null && name.equals(borrador.accion().herramienta())
                     && (borrador.accion() == IntencionAclarable.Accion.UNIRSE
                     || borrador.accion() == IntencionAclarable.Accion.CANCELAR)) {
                 context = new ToolContext(Map.of(IntencionAclarable.CONTEXTO_CUPO, borrador));
@@ -431,9 +451,14 @@ public class AgentRouter {
                 throw invalid("SENSITIVE_TOOL_RESULT", "No se enviaron al proveedor datos que parecen contener credenciales.");
             JsonNode data = mapper.readTree(output);
             capture(name, data);
+            if (busqueda != null && data.has("items")) {
+                var filtros = new LinkedHashMap<>(busqueda);
+                filtros.put("pagina", data.path("pagina").asInt());
+                filtrosBusqueda = filtros;
+            }
             if (seleccionRuta != null) {
                 rutaOViaje = borrador.conRutaViaje(seleccionRuta.estado());
-            } else if (seleccion != null) {
+            } else if (seleccion != null && seleccion.accion() != IntencionAclarable.Accion.REPROGRAMAR) {
                 rutaOViaje = seleccion;
             }
             if (data instanceof ObjectNode objeto && objeto.has("aclaracion")) {
@@ -442,6 +467,17 @@ public class AgentRouter {
             }
             receipts.put(key, output);
             return output;
+        }
+
+        private Map<String, Object> filtrosDeBusqueda(Object sugeridos) {
+            int paso = IntencionAclarable.pasoPaginaBusqueda(mensajeUsuario);
+            if (paso != 0 && !lecturasAnteriores.filtrosBusqueda().isEmpty()) {
+                var filtros = new LinkedHashMap<>(lecturasAnteriores.filtrosBusqueda());
+                filtros.put("pagina", Math.max(0, (int) filtros.get("pagina") + paso));
+                return filtros;
+            }
+            return IntencionAclarable.argumentosBusqueda(mensajeUsuario,
+                    sugeridos instanceof Map<?, ?> params ? params : Map.of(), reloj);
         }
 
         private ToolContext crearContexto(Context tipo, String name, boolean proveedor) {
@@ -476,7 +512,7 @@ public class AgentRouter {
                 }
                 case COORDINATION -> {
                     if (proveedor) {
-                        var pedido = CoordinacionConductorIntent.desdeTool(name, mensajeUsuario, coordinacionAnterior, reloj);
+                        var pedido = CoordinacionConductorIntent.desdeTool(name, mensajeUsuario, coordinacionAnterior, rolUsuario, reloj);
                         if (pedido.problema() != null) {
                             solicitudBloqueada = pedido.problema();
                             yield null;
@@ -545,7 +581,7 @@ public class AgentRouter {
                     validarAclaracion(name, resultado.aclaracion());
                     contribucion = resultado;
                 }
-                case "buscarViajes" -> {
+                case "buscarViajes", "consultarMisViajes" -> {
                     viajesEncontrados = items.valueStream().map(item -> mapper.treeToValue(item, ViajeResumen.class)).toList();
                     viajes.addAll(viajesEncontrados);
                 }
@@ -553,8 +589,6 @@ public class AgentRouter {
                     solicitudesEncontradas = items.valueStream().map(item -> mapper.treeToValue(item, ViajeResumen.class)).toList();
                     viajes.addAll(solicitudesEncontradas);
                 }
-                case "consultarMisViajes" ->
-                    items.forEach(item -> viajes.add(mapper.treeToValue(item, ViajeResumen.class)));
                 case "consultarMisRutas" ->
                     items.forEach(item -> rutas.add(mapper.treeToValue(item, RutaResumen.class)));
                 case OWN_METHODS ->
@@ -586,6 +620,10 @@ public class AgentRouter {
         }
 
         public boolean hasResults() { return !results.isEmpty(); }
+
+        boolean tieneResultado(String herramienta) {
+            return results.stream().anyMatch(resultado -> herramienta.equals(resultado.tipo()));
+        }
 
         boolean hasDirectResult() {
             return operation != null || solicitudBloqueada != null || coordinacion != null || contribucion != null
@@ -677,6 +715,15 @@ public class AgentRouter {
 
         private String querySummary() {
             int count = viajes.size() + rutas.size() + metodos.size();
+            if (count == 0 && !filtrosBusqueda.isEmpty()) {
+                var aplicados = new LinkedHashMap<>(filtrosBusqueda);
+                aplicados.remove("pagina");
+                if (!aplicados.isEmpty()) {
+                    return "No se encontraron salidas disponibles con los filtros indicados ("
+                            + aplicados.entrySet().stream().map(f -> f.getKey() + " " + f.getValue())
+                                    .collect(java.util.stream.Collectors.joining(", ")) + ").";
+                }
+            }
             boolean more = results.stream().anyMatch(r -> r.datos().path("hayMas").asBoolean(false));
             return (count == 0 ? "No se encontraron resultados en las páginas consultadas."
                     : count == 1 ? "Se encontró 1 resultado en las páginas consultadas."

@@ -271,7 +271,9 @@ public class ConfirmationService {
     @Transactional(timeout = 10)
     public OperacionResumen prepararGestionViaje(TipoOperacion tipo, Long id) {
         Usuario usuario = autorizado(tipo);
-        Viaje viaje = viajePropio(id, usuario);
+        Viaje viaje = tipo == TipoOperacion.CANCELAR_VIAJE && usuario.getRolPrincipal() == Rol.PASAJERO
+                ? viajeRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"))
+                : viajePropio(id, usuario);
         Object parametros = mapper.createObjectNode();
         String viajeDescrito = describirViaje(viaje);
         String descripcion = switch (tipo) {
@@ -292,9 +294,10 @@ public class ConfirmationService {
                 parametros = impacto;
                 String penalidad = impacto.penalidad() == null ? "No se aplicará una penalidad."
                         : "Se registrará una penalidad " + impacto.penalidad() + " en tu perfil.";
-                yield "Cancelar " + viajeDescrito + ". " + penalidad
+                yield "Cancelar por completo " + viajeDescrito + " para todas las personas. " + penalidad
                         + " Solicitudes pendientes o aceptadas que pasarán a CANCELADA: " + impacto.solicitudes().size()
-                        + ". Pasajeros que recibirán un aviso: " + impacto.pasajerosAvisados() + ".";
+                        + ". Se liberarán los cupos. Pasajeros que recibirán un aviso: " + impacto.pasajerosAvisados() + "."
+                        + (usuario.getRolPrincipal() == Rol.PASAJERO ? " También se avisará al conductor." : "");
             }
             default -> throw new IllegalArgumentException("Se requiere una gestión de viaje");
         };
@@ -701,7 +704,12 @@ public class ConfirmationService {
     }
 
     private OperacionResumen ejecutarGestionViaje(PendingConfirmation pending, Usuario usuario) {
-        Viaje viaje = bloquearViajePropio(pending.getRecursoId(), usuario);
+        boolean cancelacionPasajero = pending.getTipo() == TipoOperacion.CANCELAR_VIAJE
+                && usuario.getRolPrincipal() == Rol.PASAJERO;
+        Viaje viaje = cancelacionPasajero ? viajeRepository.bloquearParaAceptar(pending.getRecursoId())
+                .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"))
+                : bloquearViajePropio(pending.getRecursoId(), usuario);
+        if (cancelacionPasajero) viajes.autorizarCancelacion(viaje, usuario);
         comprobarSnapshot(pending, snapshotGestionViaje(viaje));
         Long id = viaje.getId();
         var resultado = switch (pending.getTipo()) {
@@ -848,8 +856,13 @@ public class ConfirmationService {
         Rol requerido = switch (tipo) {
             case CREAR_RUTA, CREAR_VIAJE, EDITAR_RUTA, ELIMINAR_RUTA, REPROGRAMAR_VIAJE,
                  ACEPTAR_SOLICITUD, RECHAZAR_SOLICITUD, RECHAZAR_SOLICITUDES_PENDIENTES,
-                 CONFIRMAR_VIAJE, INICIAR_VIAJE, COMPLETAR_VIAJE, CANCELAR_VIAJE -> Rol.CONDUCTOR;
+                 CONFIRMAR_VIAJE, INICIAR_VIAJE, COMPLETAR_VIAJE -> Rol.CONDUCTOR;
             case SOLICITAR_UNIRSE, CANCELAR_SOLICITUD -> Rol.PASAJERO;
+            case CANCELAR_VIAJE -> {
+                if (usuario.getRolPrincipal() != Rol.CONDUCTOR && usuario.getRolPrincipal() != Rol.PASAJERO)
+                    throw new NoPermitidoException("La cancelación requiere el rol CONDUCTOR o PASAJERO.");
+                yield null;
+            }
             case REGISTRAR_METODO, EDITAR_PERFIL, EDITAR_INFO_ADICIONAL,
                  CAMBIAR_ROL, REGISTRAR_CURSO, ELIMINAR_CURSO -> null;
             case ACTUALIZAR_METODO, CAMBIAR_ESTADO_METODO, ELIMINAR_METODO -> {

@@ -8,6 +8,7 @@ import com.uniride.agent.confirmation.ConfirmationService;
 import com.uniride.agent.conversation.Aclaraciones.Campo;
 import com.uniride.agent.conversation.Aclaraciones.Salida;
 import com.uniride.agent.conversation.Aclaraciones;
+import com.uniride.agent.conversation.CoordinacionConductorIntent;
 import com.uniride.agent.conversation.IntencionAclarable;
 import com.uniride.agent.dto.*;
 import com.uniride.agent.support.AgentQueryService;
@@ -37,7 +38,7 @@ public class ViajePasajeroTools {
             Permite búsquedas en lenguaje natural resolviendo fechas relativas (hoy, mañana, próximo lunes)
             y franjas (MADRUGADA, TEMPRANO, MANANA, MEDIODIA, TARDE, NOCHE) o rangos (horaDesde, horaHasta).
             Devuelve diez por página; pagina comienza en cero y hayMas permite ofrecer la siguiente.
-            Usa únicamente filtros que indicó el usuario.
+            Para próximas salidas sin preferencias, omite todos los filtros. No apliques fecha, hora ni ubicación por defecto.
             """)
     public PaginaAgente<ViajeResumen> buscarViajes(
             @ToolParam(description = "Origen", required = false) String origen,
@@ -135,7 +136,7 @@ public class ViajePasajeroTools {
     }
 
     @Tool(description = """
-            Prepara cancelar una o varias solicitudes propias pendientes del pasajero. NO las cancela todavía.
+            Prepara cancelar solicitudes propias PENDIENTES. Una solicitud aceptada no admite este retiro individual.
             Filtra por origen, destino, día, fecha u hora si el usuario los indicó.
             Si hay varias y el usuario no pidió cancelarlas todas, pregunta cuál.
             La cancelación se aplica al confirmar el resumen.
@@ -154,13 +155,22 @@ public class ViajePasajeroTools {
         if (!correcciones.isEmpty()) return faltantes("cancelarSolicitud", correcciones);
         try {
             var candidatas = consultas.candidatasCancelacion(origen, destino, dia, fecha, hora);
+            Long viajeConsultado = null;
             if (contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_CUPO)
                     instanceof IntencionAclarable.Borrador borrador && borrador.viajeElegido() != null) {
-                candidatas = candidatas.stream().filter(s -> s.viajeId().equals(borrador.viajeElegido().viajeId())).toList();
+                viajeConsultado = borrador.viajeElegido().viajeId();
+                var elegido = viajeConsultado;
+                candidatas = candidatas.stream().filter(s -> s.viajeId().equals(elegido)).toList();
             }
-            if (candidatas.isEmpty())
+            if (candidatas.isEmpty()) {
+                var filtros = new CoordinacionConductorIntent.Filtros(
+                        origen, destino, fecha, hora, viajeConsultado, null, null);
+                if (!Boolean.TRUE.equals(todas) && filtros.identificaViaje() && !consultas.viajesAceptados(filtros).isEmpty())
+                    return new OperacionResumen(EstadoOperacion.SIN_CAMBIOS, null,
+                            CoordinacionConductorIntent.IMPACTO_CANCELACION_PASAJERO);
                 return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null,
                         "No encontré solicitudes pendientes propias con esos datos.");
+            }
             if (candidatas.size() > 1 && !Boolean.TRUE.equals(todas))
                 return salidasAmbiguas("cancelarSolicitud", new OperacionResumen(EstadoOperacion.AMBIGUO, null,
                         "Tienes varias solicitudes pendientes: " + candidatas.stream().limit(6)

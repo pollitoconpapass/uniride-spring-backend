@@ -144,7 +144,7 @@ public class AgentQueryService {
         if (!filtros.tieneReferenciaViaje()) return Page.empty();
 
         LocalDateTime ahora = LocalDateTime.now(clock);
-        return viajes.identificarParaContribucion(pasajero.getId(), filtros.viajePropio(),
+        return viajes.identificarParaContribucion(pasajero.getId(), filtros.viajePropio(), null,
                 normalizar(filtros.origen()), normalizar(filtros.destino()), normalizar(filtros.conductor()),
                 normalizarDia(filtros.dia()), filtros.hora(), filtros.fecha(), EstadoViaje.PROGRAMADO,
                 EstadoRuta.ELIMINADA, ahora.toLocalDate(), ahora.toLocalTime(), PageRequest.of(0, 2))
@@ -153,13 +153,26 @@ public class AgentQueryService {
                         viaje.getHora(), viaje.getRuta().getConductor().getNombre())));
     }
 
-    /** Conductor-scoped identification for rescheduling; two rows detect ambiguity. */
+    /** Salidas propias, futuras y programadas, ordenadas por fecha y hora. */
     public Page<ViajeResumen> identificarViajesConductor(String origen, String destino, String dia,
             LocalDate fecha, LocalTime hora) {
         Usuario owner = requireRole(Rol.CONDUCTOR);
-        return viajes.identificarViajesAgente(owner.getId(), normalizar(origen), normalizar(destino),
+        LocalDateTime ahora = LocalDateTime.now(clock);
+        return viajes.identificarViajesAgente(owner.getId(), literal(origen), literal(destino),
                 normalizarDia(dia), hora, fecha, EstadoViaje.PROGRAMADO, EstadoRuta.ELIMINADA,
-                PageRequest.of(0, 2)).map(this::viajeResumen);
+                ahora.toLocalDate(), ahora.toLocalTime(), pageable(0, PAGE_SIZE)).map(this::viajeResumen);
+    }
+
+    public boolean sigueReprogramable(ViajeResumen seleccionado) {
+        Usuario owner = requireRole(Rol.CONDUCTOR);
+        return viajes.findByIdAndRutaConductorId(seleccionado.viajeId(), owner.getId())
+                .filter(v -> v.getEstado() == EstadoViaje.PROGRAMADO && v.getRuta().getEstado() != EstadoRuta.ELIMINADA
+                        && v.getRuta().getId().equals(seleccionado.rutaId())
+                        && java.util.Objects.equals(v.getRuta().getOrigen(), seleccionado.origen())
+                        && java.util.Objects.equals(v.getRuta().getDestino(), seleccionado.destino())
+                        && v.getFecha().equals(seleccionado.fecha()) && v.getHora().equals(seleccionado.hora())
+                        && LocalDateTime.of(v.getFecha(), v.getHora()).isAfter(LocalDateTime.now(clock)))
+                .isPresent();
     }
 
     public Page<ViajeResumen> viajesCoordinacion(CoordinacionConductorIntent.Filtros filtros, List<EstadoViaje> estados) {
@@ -167,6 +180,15 @@ public class AgentQueryService {
         return viajes.buscarCoordinacionConductor(owner.getId(), filtros.viajeId(), estados,
                 literal(filtros.origen()), literal(filtros.destino()), filtros.fecha(), filtros.hora(),
                 pageable(0, PAGE_SIZE)).map(this::viajeResumen);
+    }
+
+    public Page<ViajeResumen> viajesAceptados(CoordinacionConductorIntent.Filtros filtros) {
+        Usuario pasajero = requireRole(Rol.PASAJERO);
+        LocalDateTime ahora = LocalDateTime.now(clock);
+        return viajes.identificarParaContribucion(pasajero.getId(), true, filtros.viajeId(),
+                normalizar(filtros.origen()), normalizar(filtros.destino()), null,
+                null, filtros.hora(), filtros.fecha(), EstadoViaje.PROGRAMADO, EstadoRuta.ELIMINADA,
+                ahora.toLocalDate(), ahora.toLocalTime(), pageable(0, PAGE_SIZE)).map(this::viajeResumen);
     }
 
     public Page<SolicitudConductorResumen> solicitudesRecibidas(CoordinacionConductorIntent.Filtros filtros,

@@ -53,7 +53,7 @@ public final class ContribucionIntent {
     private static final Pattern RESPUESTA_CONDUCTOR = literal("^con " + NOMBRE_CONDUCTOR + FIN_FILTRO);
     private static final List<String> MESES = List.of("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
             "agosto", "septiembre", "octubre", "noviembre", "diciembre");
-    private static final Pattern FECHA = Pattern.compile("\\b(?:(\\d{4}-\\d{2}-\\d{2})|(\\d{1,2}) de ("
+    private static final Pattern FECHA = Pattern.compile("\\b(?:(\\d{4}-\\d{2}-\\d{2}|\\d{4}/\\d{2}/\\d{2})|(\\d{1,2}) de ("
             + String.join("|", MESES) + "|setiembre)(?: (?:de |del )?(\\d{4}))?"
             + "|(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}))?)\\b");
     private static final Pattern FECHA_INCOMPLETA = Pattern.compile("\\b(?:el|del|dia) \\d{1,2}\\b");
@@ -61,12 +61,15 @@ public final class ContribucionIntent {
     private static final String DIAS = "lunes|martes|miercoles|jueves|viernes|sabado|domingo";
     private static final Pattern DIA = Pattern.compile("\\b(" + DIAS + ")\\b");
     private static final Pattern DIA_RELATIVO = Pattern.compile("\\b(?:este|proximo|siguiente) (?:" + DIAS + ")\\b");
+    private static final Pattern PROXIMO_DIA = Pattern.compile("\\b(este|proximo|siguiente) (" + DIAS + ")\\b");
     private static final Pattern FECHA_RELATIVA = Pattern.compile("\\b(pasado manana|manana|hoy)\\b");
     private static final List<String> NUMEROS = List.of("cero", "uno", "dos", "tres", "cuatro", "cinco", "seis", "siete",
             "ocho", "nueve", "diez", "once", "doce", "trece", "catorce", "quince", "dieciseis", "diecisiete",
             "dieciocho", "diecinueve", "veinte", "veintiuno", "veintidos", "veintitres");
     private static final String PARTE_DIA = "(?:de la (manana|tarde|noche|madrugada)|(a|p)\\.? *m\\.?)";
-    private static final Pattern HORA = Pattern.compile("\\b(?:a las? (\\d{1,2}|una|" + String.join("|", NUMEROS)
+    private static final String NUMERO_HORA = "\\d{1,2}|una|" + String.join("|", NUMEROS);
+    private static final Pattern HORA = Pattern.compile("\\b(?:(?:a las? |(?=(?:" + NUMERO_HORA
+            + ") (?:de la |[ap]\\.? *m)))(" + NUMERO_HORA
             + ")(?::(\\d{2})| y (media|cuarto))?|(\\d{1,2}):(\\d{2}))(?![\\d:])(?: " + PARTE_DIA + ")?\\b\\.?");
     private static final Pattern HORA_INCOMPLETA = Pattern.compile("\\ba las?\\b");
     private static final Pattern FRACCION_HORA_NO_RECONOCIDA = Pattern.compile("\\b(?:a las?|horas?) (?:\\d{1,2}|"
@@ -274,6 +277,20 @@ public final class ContribucionIntent {
 
     static String sinHoras(String texto) { return HORA.matcher(texto).replaceAll(" "); }
 
+    static String diaSemana(String texto) { return unico(DIA, texto); }
+
+    static LocalDate fechaConDiaSemana(String text, LocalDate hoy) {
+        var dia = PROXIMO_DIA.matcher(text);
+        if (dia.find()) {
+            var semana = java.time.DayOfWeek.of(List.of(DIAS.split("\\|")).indexOf(dia.group(2)) + 1);
+            boolean incluyeHoy = dia.group(1).equals("este");
+            if (dia.find() || fecha(text, hoy) != null) throw new DateTimeException("Fechas múltiples");
+            return hoy.with(incluyeHoy ? java.time.temporal.TemporalAdjusters.nextOrSame(semana)
+                    : java.time.temporal.TemporalAdjusters.next(semana));
+        }
+        return fecha(text, hoy);
+    }
+
     static LocalDate fecha(String text, LocalDate hoy) {
         Matcher fecha = FECHA.matcher(text);
         String relativa = unico(FECHA_RELATIVA, text);
@@ -283,7 +300,7 @@ public final class ContribucionIntent {
         }
         LocalDate resultado;
         if (fecha.group(1) != null) {
-            resultado = LocalDate.parse(fecha.group(1));
+            resultado = LocalDate.parse(fecha.group(1).replace('/', '-'));
         } else if (fecha.group(2) != null) {
             String mes = fecha.group(3).equals("setiembre") ? "septiembre" : fecha.group(3);
             int anio = fecha.group(4) == null ? hoy.getYear() : Integer.parseInt(fecha.group(4));

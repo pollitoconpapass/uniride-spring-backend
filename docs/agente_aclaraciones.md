@@ -347,3 +347,16 @@ indicar etiquetas, como `Hora de inicio: 08:00; Hora de fin: 10:00`.
 El formulario genérico de Angular admite estos identificadores y tipos.
 
 La conversación conserva un borrador activo tipado y su formulario vigente. Las referencias autorizadas de coordinación del conductor se guardan con la sesión. `AgentRouter` prioriza el callback del formulario activo cuando hay una ronda semántica. [Arquitectura del agente](agente_arquitectura.md)
+## Reprogramación de una salida
+
+El agente identifica primero una salida propia, futura y programada de una
+ruta vigente. Para «mi próximo viaje» busca por fecha y hora. Un empate
+ofrece un selector con referencias del formulario activo. Una vez elegida,
+la salida se conserva mientras se solicitan `nuevaFecha` (`date`) o
+`nuevaHora` (`time`).
+
+«Cambia la hora» conserva la fecha de esa salida. «Cambia la fecha» conserva
+la hora. El formulario, el texto y la voz comparten el borrador. Java admite
+«2026/11/30 a las 11:00 am» y fechas relativas en Lima. Para «a las 3» pide
+una hora inequívoca. Un cambio de estado o de horario de la salida elegida
+requiere seleccionarla nuevamente antes de preparar.

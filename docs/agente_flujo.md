@@ -737,4 +737,64 @@ Con un conductor, comprueba que `resultados` contiene un resultado de estadísti
 2. Busca `tipo: "prepararDescargaHistorialPdf"` y revisa `datos.urlDescarga`, `datos.nombreArchivo` y los filtros. En la petición combinada también se devuelve `tipo: "consultarMisEstadisticas"`.
 3. Abre `GET /api/historial/pdf` en Swagger y copia los filtros de `datos`. Deja en blanco los límites de fecha que vengan vacíos. Ejecuta con el mismo JWT y verifica `200`, el tipo `application/pdf` y el archivo descargable. Con un historial vacío para los filtros, comprueba `409`.
 
+«Descarga mi historial completo» entrega un descriptor sin límites de fecha.
+«Solicito la descarga» con el mismo `conversationId` reconstruye el descriptor
+desde sus filtros validados sin otra ronda con Groq. El siguiente
+`resultados[0]` corresponde al historial completo.
+
+```json
+{
+  "tipo": "prepararDescargaHistorialPdf",
+  "datos": {
+    "nombreArchivo": "historial-viajes.pdf",
+    "urlDescarga": "/api/historial/pdf?tipo=todos",
+    "desde": null,
+    "hasta": null,
+    "tipo": "todos",
+    "mensaje": "Preparé la solicitud para descargar tu historial de viajes. El PDF se generará cuando solicites la descarga autenticada."
+  }
+}
+```
+
+`GET /api/historial/pdf` admite `tipo=todos|conductor|pasajero` y fechas
+ISO `desde` y `hasta` opcionales e inclusivas. Requiere el mismo
+`Authorization: Bearer ...`. La respuesta exitosa entrega `application/pdf`
+y `Content-Disposition: attachment; filename="historial-viajes.pdf"`.
+El servidor devuelve `400` ante fechas o tipo inválidos, `403` ante
+autenticación ausente o inválida y `409` si el historial filtrado está vacío.
+
+### Integración pendiente en Angular
+
+- En `src/app/pages/asistente/asistente.ts` y `asistente.html`, mostrar una
+  tarjeta para `prepararDescargaHistorialPdf`. El botón debe llamar a
+  `src/app/core/services/agente.service.ts` para descargar mediante el
+  cliente HTTP con el interceptor JWT, pedir `responseType: 'blob'`
+  y guardar el Blob con el nombre del descriptor. Al terminar, revocar la
+  URL temporal del Blob. El endpoint permanece autenticado.
+- `leerPaginacion()` toma la primera página de `resultados`, mientras que
+  la interfaz usa las listas agregadas de la respuesta. Si la primera
+  consulta está vacía y la segunda tiene una solicitud aceptada, sus
+  páginas son correctas por separado y aparece «0 de 0» junto a una tarjeta.
+  Asocia cada indicador con los `datos.items` de su mismo resultado.
+- Actualizar la lista de viajes y solicitudes después de confirmar la
+  cancelación de todo el viaje como pasajero. Mostrar los errores de
+  horario de salida que devuelva el backend en el formulario vigente.
+
+### Cancelación y búsqueda
+
+Una solicitud `PENDIENTE` propia se cancela mediante `cancelarSolicitud`.
+Para una solicitud `ACEPTADA`, el asistente explica el alcance de
+`cancelarViaje` y exige que el pasajero pida cancelar todo el viaje.
+La propuesta indica ruta, salida, solicitudes afectadas y notificaciones.
+US18 aplica la penalidad a quien cancela. Con más de 24 horas no hay
+penalidad, de 4 a 24 horas es leve, y con menos de 4 horas es grave. Al
+confirmar se cancelan las solicitudes pendientes y aceptadas, se liberan
+cupos y se notifican el conductor y los pasajeros afectados.
+
+La búsqueda normal comparte con el buscador REST los filtros de disponibilidad,
+capacidad y vigencia, el orden y el cómputo de páginas. US30 añade fecha exacta
+y rangos. Java contrasta los filtros con la petición y va a la página
+siguiente con los filtros verificados de la búsqueda inmediatamente anterior.
+Cada resultado paginado conserva sus propios `items`, `total` y `hayMas`.
+
 Pruebas automáticas sin Groq ni Supabase: `mvnw.cmd clean test`, `mvnw.cmd verify`. PostgreSQL temporal: `powershell -File scripts/test-agent-postgres.ps1` (requiere binarios PostgreSQL; acepta `-PostgresBin`). El script crea una base nueva limitada a loopback, fuerza la configuración de pruebas, ejecuta `-Ppostgres-it test`, detiene el clúster y conserva sus archivos temporales para inspección. Nunca ejecutar `flyway clean`.

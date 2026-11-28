@@ -88,13 +88,13 @@ class AgentRouterTest {
         var clock = java.time.Clock.system(com.uniride.config.TiempoConfig.LIMA);
         turn.contextoAclaracion("¿Quién está en lista de espera?", Rol.CONDUCTOR, clock, null, null, null);
         assertThat(turn.callbacks(Rol.CONDUCTOR, true)).extracting(c -> c.getToolDefinition().name())
-                .contains("consultarSolicitudesRecibidas", "consultarEstadoNotificaciones", "consultarMiPerfil")
+                .contains("consultarSolicitudesRecibidas", "consultarEstadoNotificaciones", "consultarMiPerfil", "cancelarViaje")
                 .doesNotContain("buscarViajes", "solicitarUnirse");
 
         var passenger = registry.newTurn();
         passenger.contextoAclaracion("Quiero ver mi movilidad", Rol.PASAJERO, clock, null, null, null);
         assertThat(passenger.callbacks(Rol.PASAJERO, true)).extracting(c -> c.getToolDefinition().name())
-                .contains("buscarViajes", "consultarMiPerfil")
+                .contains("buscarViajes", "consultarMiPerfil", "cancelarViaje")
                 .doesNotContain("consultarSolicitudesRecibidas", "consultarMisRutas", "iniciarViaje");
         assertThatThrownBy(() -> callback(passenger, "consultarMisRutas").call("{}"))
                 .isInstanceOf(NoPermitidoException.class);

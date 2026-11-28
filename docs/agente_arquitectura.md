@@ -41,9 +41,9 @@ flowchart TD
 
 | Ámbito | Lecturas | Preparaciones | Total |
 | --- | ---: | ---: | ---: |
-| Conductor | 6 | 12 | 18 |
+| Conductor | 6 | 11 | 17 |
 | Pasajero | 3 | 2 | 5 |
-| Compartidas | 7 | 9 | 16 |
+| Compartidas | 7 | 10 | 17 |
 | Total | 16 | 23 | 39 |
 
 Una consulta de PDF entrega la referencia a una descarga de solo lectura. Las
@@ -93,11 +93,11 @@ se complementan con `GroqProviderIntegrationTest` y `AgentHttpSecurityTest`.
 | `editarRuta` · Conductor | `PUT /rutas/{id}`, `RutaRequest` | Ruta propia. `RutaService.validarEdicion` comprueba estado, viajes en progreso y capacidad respecto a aceptadas. | `RutaService.actualizar`, con bloqueo y confirmación de impacto |
 | `eliminarRuta` · Conductor | `DELETE /rutas/{id}` | Ruta propia. `RutaService.validarEliminacion` impide interrumpir viajes en progreso. | `RutaService.eliminar`, con confirmación de impacto y conservación del historial |
 | `crearViaje` · Conductor | `POST /rutas/{rutaId}/viajes`, `ViajeRequest` | `ViajeService.validarCreacion`. Ruta propia vigente, fecha y hora futuras y anticipación. | `ViajeService.crear` |
-| `reprogramarViaje` · Conductor | `PUT /viajes/{id}`, `ViajeRequest` | Viaje propio. `ViajeService.validarReprogramacion` comprueba ruta, `PROGRAMADO`, diferencia y anticipación. | `ViajeService.actualizar`, con bloqueo, aviso y nueva confirmación de salida |
+| `reprogramarViaje` · Conductor | `PUT /viajes/{id}`, `ViajeRequest` | Salida futura y propia. Java elige la próxima salida única o genera un selector. `ViajeService.validarReprogramacion` comprueba ruta, `PROGRAMADO`, diferencia y anticipación. | `ViajeService.actualizar`, con bloqueo, aviso y nueva confirmación de salida |
 | `confirmarViaje` · Conductor | `PUT /viajes/{id}/confirmar` | Viaje propio. `ViajeService.validarConfirmacion` comprueba estado y plazo. | `ViajeService.confirmar` y efectos de US17 |
 | `iniciarViaje` · Conductor | `PUT /viajes/{id}/iniciar` | Viaje propio. `ViajeService.validarInicio` comprueba confirmación y hora. | `ViajeService.iniciar` |
 | `completarViaje` · Conductor | `PUT /viajes/{id}/completar` | Viaje propio en progreso. `ViajeService.validarFinalizacion`. | `ViajeService.completar` |
-| `cancelarViaje` · Conductor | `PUT /viajes/{id}/cancelar` | Viaje propio. `ViajeService.evaluarCancelacion` calcula estado, afectación y penalidad. | `ViajeService.cancelar` tras cotejar la afectación |
+| `cancelarViaje` · Ambos | `PUT /viajes/{id}/cancelar` | Conductor dueño o pasajero aceptado que solicita cancelar el viaje completo. `ViajeService.evaluarCancelacion` comprueba autorización, estado, afectación y penalidad. | `ViajeService.cancelar` tras volver a comprobar autorización y cotejar la afectación bajo bloqueo |
 | `aceptarSolicitud` · Conductor | `PUT /solicitudes/{id}/aceptar` | Solicitud recibida. `SolicitudService.validarAceptacion` comprueba estado, plazo y capacidad. | `SolicitudService.aceptar` bajo bloqueo |
 | `rechazarSolicitud` · Conductor | `PUT /solicitudes/{id}/rechazar`, `RechazarSolicitudRequest` | Solicitud recibida procesable y motivo opcional validado. | `SolicitudService.rechazar` |
 | `rechazarSolicitudesPendientes` · Conductor | `PUT /solicitudes/rechazar-multiples`, `RechazarMultipleRequest` | Selección de pendientes recibidas del mismo viaje y motivo validado. | `SolicitudService.rechazarMultiple` después de comprobar las pendientes vigentes |
@@ -119,6 +119,13 @@ auditoría de historias, Git y formularios de viaje no encontró límites para l
 horas del día. Definir si una salida a las 02:08 está permitida sigue siendo una
 decisión de producto. El filtro de búsqueda «madrugada» de US30 describe una
 consulta. [Contratos de viajes](endpoints.md)
+
+Cuando se apruebe la franja de circulación, la configuración propuesta es
+`uniride.viajes.franja.inicio` y `uniride.viajes.franja.fin`, como horas
+locales de Lima con límites explícitos. `ViajeService.validarNuevaSalida` aplicará la franja para creación y
+reprogramación, tanto manuales como del agente, y se verificará nuevamente al
+confirmar. Faltan las horas exactas y la decisión de admitir o no una franja
+que cruce medianoche. Las pruebas de sus límites dependen de esa definición.
 
 **Horario académico.** La guía de integración de US23/US24 del frontend define
 06:00–23:00, ambos extremos incluidos. El mismo validador de
@@ -148,23 +155,25 @@ segura. El turno admite ocho invocaciones y una preparación.
 .\scripts\test-agent-postgres.ps1
 git diff --check
 jar tf target\uniride-0.0.1-SNAPSHOT.jar | Select-String 'BOOT-INF/classes/agent/system-prompt.md'
-docker build -t uniride-agent-audit:local .
+docker build -t uniride-agent-final-audit:local .
 ```
 
-| Ejecución | Base `b8059ff` | Resultado final |
+| Ejecución | Base `e01b641` | Resultado final |
 | --- | ---: | ---: |
-| Maven `clean verify` | 1.071 | 1.099 |
-| Suite de agente sobre PostgreSQL | 111 | 117 |
-| Construcción Docker (`mvn clean package` dentro de la imagen) | — | 1.099 |
+| Maven `clean verify` | 1.099 | 1.114 |
+| Suite de agente sobre PostgreSQL | 117 | 121 |
+| Construcción Docker (`mvn clean package` dentro de la imagen) | — | 1.114 |
 
-Estas ejecuciones terminaron con cero fallos, errores y omisiones. Ocho
-regresiones fallaron al ejecutarse sobre el código base con Groq simulado
-(cuatro inscripciones, tres registros de curso y una edición de perfil).
-Los mismos casos pasan con la corrección. Se comprobó que el recurso UTF-8
-empaquetado coincide con el archivo fuente en los JAR de Maven y Docker.
+Estas ejecuciones terminaron con cero fallos, errores y omisiones. Dos
+regresiones fallaron sobre el código base con Groq simulado. La primera
+detectó que «mi próximo viaje» no creaba un formulario de reprogramación.
+La segunda detectó que el historial completo no entregaba el descriptor.
+Los casos pasan con la corrección. PostgreSQL también verifica la búsqueda
+manual frente al agente y las propuestas de reprogramación y cancelación
+como pasajero. El recurso UTF-8 coincide en los JAR de Maven y Docker.
 
-El Markdown pasó de 3.932 a 4.299 caracteres al excluir el salto de línea
-final, y de 4.019 a 4.375 bytes UTF-8 al incluirlo. El agente sigue enviando
+El Markdown pasó de 4.299 a 4.821 caracteres al excluir el salto de línea
+final, y de 4.375 a 4.906 bytes UTF-8 al incluirlo. El agente sigue enviando
 las reglas comunes y la sección del rol autenticado. La medición corresponde
 al archivo y excluye el historial, el mensaje y los esquemas de herramientas.
 
@@ -179,6 +188,9 @@ de Spring AI y un servidor Groq simulado.
 | Búsqueda de viajes con respuesta posterior al callback y luego inscripción | 2 + 1 |
 | Elección y envío parcial posteriores a esos formularios | 0 |
 | Petición semántica de PDF con respuesta posterior al callback | 2 |
+| Reprogramar la próxima salida y completar el nuevo horario | 0 + 0 |
+| Mostrar la siguiente página de una búsqueda vigente | 0 |
+| Repetir la descarga del PDF ya preparado | 0 |
 
 ## Sesión controlada con Groq y Whisper
 
@@ -201,10 +213,15 @@ curl.exe -sS -H "Authorization: Bearer $env:UNIRIDE_TEST_JWT" -F 'audio=@consult
 | --- | --- | --- |
 | Conductor | ¿Quién está en lista de espera para mi salida de mañana? | `consultarSolicitudesRecibidas` |
 | Conductor | ¿Me ayudas a registrar una nueva ruta? | `crearRuta`, con aclaración de datos |
+| Conductor | Cambia la hora de mi próximo viaje → 11 a. m. | `reprogramarViaje`, conserva la fecha y prepara |
+| Conductor | Modifica mi próximo viaje → 2026/11/30 a las 11:00 am | `reprogramarViaje`, conserva el viaje elegido |
+| Pasajero | Busca viajes disponibles → Muéstrame la siguiente página | `buscarViajes`, con los filtros de la consulta |
+| Pasajero aceptado | Cancela mi solicitud aceptada → Quiero cancelar el viaje completo en el que me aceptaron | Explica el retiro y luego prepara `cancelarViaje` con impacto |
 | Pasajero | ¿Qué viajes salen mañana por la mañana? | `buscarViajes` |
 | Pasajero | Reserva un sitio para la salida de San Borja | `solicitarUnirse`, conserva la salida y pide compensación |
 | Pasajero | ¿Con cuánto colaboro para un viaje de Surco a la UPC con 3 pasajeros? | `sugerirContribucionViaje` |
 | Cualquiera | Necesito una copia en PDF de mis viajes del mes pasado | `prepararDescargaHistorialPdf` |
+| Cualquiera | Descarga mi historial completo → Solicito la descarga | `prepararDescargaHistorialPdf`, descriptor sin fechas |
 | Cualquiera | Quisiera añadir una forma de compensación para pagar con Yape | `registrarMetodoCompensacion`, con aclaración |
 | Cualquiera | Agrega Matemática a mi horario para el jueves | `registrarCurso`, verifica los datos conocidos y pide las horas |
 | Cualquiera | Elimina el curso del miércoles | `eliminarCurso`, ofrece opciones si hay más de uno |
@@ -214,5 +231,9 @@ Registra mensaje, rol, callbacks ofrecidos y seleccionados, resultado, rondas de
 chat, aclaración, propuesta, respuesta genérica y error. Usa audio sintético o
 grabado para la prueba y evita guardar credenciales o datos personales.
 Comprueba una propuesta sin confirmarla si solo estás comprobando el recorrido.
+
+Envía el `conversationId` de la primera respuesta en cada continuación. Para
+verificar la descarga, toma `urlDescarga` del resultado PDF y ejecútala con
+el mismo JWT, por ejemplo con `Invoke-WebRequest -Headers $headers -OutFile historial-viajes.pdf`.
 
 [Contrato HTTP](agente_flujo.md) · [Aclaraciones v1](agente_aclaraciones.md) · [Voz](agente_voz.md) · [Integración Spring AI](instrucciones_agente_spring_ai.md)

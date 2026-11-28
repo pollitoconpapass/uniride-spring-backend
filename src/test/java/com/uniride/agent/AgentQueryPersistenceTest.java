@@ -7,12 +7,15 @@ import static org.mockito.Mockito.*;
 import com.uniride.agent.dto.ContribucionFiltros;
 import com.uniride.agent.dto.ContribucionResultado.Estado;
 import com.uniride.agent.dto.RutaResumen;
+import com.uniride.agent.dto.ViajeResumen;
 import com.uniride.agent.tools.pasajero.ContribucionTools;
+import com.uniride.dto.responses.BusquedaRespuesta;
 import com.uniride.dto.responses.RutaRespuesta;
 import com.uniride.entities.*;
 import com.uniride.enums.*;
 import com.uniride.mappers.*;
 import com.uniride.repositories.*;
+import com.uniride.services.BusquedaService;
 import com.uniride.services.ContribucionService;
 import com.uniride.services.PerfilRolService;
 import com.uniride.services.SolicitudService;
@@ -43,9 +46,10 @@ import tools.jackson.databind.ObjectMapper;
 
 @DataJpaTest
 @Import({AgentQueryService.class, AgentQueryPersistenceTest.QueryConfig.class,
-        ContribucionTools.class, ContribucionService.class, PerfilRolService.class})
+        ContribucionTools.class, ContribucionService.class, PerfilRolService.class, BusquedaService.class})
 class AgentQueryPersistenceTest {
     @Autowired AgentQueryService queries;
+    @Autowired BusquedaService busquedaManual;
     @Autowired UsuarioRepository users;
     @Autowired RutaRepository routes;
     @Autowired ViajeRepository trips;
@@ -324,6 +328,34 @@ class AgentQueryPersistenceTest {
         assertThat(first.items().getFirst().fecha()).isEqualTo(LocalDate.of(2026, 12, 25));
         assertThat(first.hayMas()).isTrue();
         assertThat(queries.viajes(null, 2).items()).hasSize(5);
+    }
+
+    @Test void buscadorManualYAgenteCompartenDisponibilidadOrdenYTotales() {
+        var pasajero = user(Rol.PASAJERO);
+        var conductor = user(Rol.CONDUCTOR);
+        String distrito = "Chorrillos " + UUID.randomUUID();
+        var ruta = route(conductor, distrito, EstadoRuta.ACTIVA);
+        var fecha = LocalDate.of(2026, 11, 25);
+        var primera = trip(ruta, fecha, LocalTime.of(8, 0));
+        var segunda = trip(ruta, fecha, LocalTime.of(9, 0));
+        var lleno = trip(ruta, fecha, LocalTime.of(7, 0));
+        lleno.setPasajeros(ruta.getCapacidadMaxima());
+        trip(ruta, fecha.minusDays(10), LocalTime.NOON);
+        trip(route(conductor, distrito + " eliminada", EstadoRuta.ELIMINADA), fecha, LocalTime.NOON);
+        em.flush();
+        when(current.usuarioActual()).thenReturn(pasajero);
+
+        for (String origen : new String[] {null, distrito}) {
+            var manual = busquedaManual.buscar(origen, null, null, null, false, 0, 10);
+            var agente = queries.buscar(origen, null, null, null, null, 0);
+            assertThat(agente.items()).extracting(ViajeResumen::viajeId)
+                    .containsExactlyElementsOf(manual.map(BusquedaRespuesta::viajeId).getContent());
+            assertThat(agente.total()).isEqualTo(manual.getTotalElements());
+            if (origen != null) {
+                assertThat(agente.items()).extracting(ViajeResumen::viajeId)
+                        .containsExactly(primera.getId(), segunda.getId());
+            }
+        }
     }
 
     private Usuario user(Rol role) {

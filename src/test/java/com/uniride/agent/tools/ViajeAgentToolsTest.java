@@ -190,12 +190,15 @@ class ViajeAgentToolsTest {
     @Test
     void reprogramarViajeExigeLaNuevaSalida() {
         when(usuarioService.usuarioActual()).thenReturn(conductor);
+        when(consultas.identificarViajesConductor("Surco", null, null, null, null))
+                .thenReturn(new PageImpl<>(List.of(resumen(7L))));
         var faltaNuevaHora = tools.reprogramarViaje("Surco", null, null, null, null,
                 LocalDate.of(2026, 12, 1), null);
 
         assertThat(faltaNuevaHora.estado()).isEqualTo(EstadoOperacion.DATOS_FALTANTES);
         assertThat(faltaNuevaHora.aclaracion().campos()).extracting(CampoAclaracion::id).containsExactly("nuevaHora");
-        verifyNoInteractions(consultas, confirmaciones);
+        verify(consultas).identificarViajesConductor("Surco", null, null, null, null);
+        verifyNoInteractions(confirmaciones);
     }
 
     @Test

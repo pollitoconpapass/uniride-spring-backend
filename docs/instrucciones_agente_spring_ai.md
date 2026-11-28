@@ -1,4 +1,4 @@
-﻿# Integración y extensión del agente Spring AI
+# Integración y extensión del agente Spring AI
 
 Esta guía describe la implementación de UniRide con Spring AI y Groq. El laboratorio de Gemini se conserva como referencia histórica. Las herramientas se descubren mediante Spring y reutilizan los servicios de negocio. La confirmación por texto se procesa directamente en Java antes de llamar al modelo.
 
@@ -182,3 +182,9 @@ powershell -File scripts/test-agent-postgres.ps1
 La suite rápida utiliza H2 aislado, mocks y un servidor HTTP loopback que reproduce la API Groq. La suite PostgreSQL utiliza Flyway real, Hibernate validate y pruebas de concurrencia/rollback. El script jamás acepta una URL de base existente. Las pruebas no deben consumir Groq ni Supabase.
 
 Cada integrante debe añadir sus futuras tools sobre estos contratos, con DTO propios, consultas acotadas y el protocolo de confirmación compartido. Coordinar nombres de tipos, migraciones consecutivas y orden de locks; no alterar endpoints tradicionales ni implementar una memoria persistente compleja sin una necesidad concreta.
+La reprogramación usa los mismos selectores y validadores del agente. La
+salida que se va a cambiar y el nuevo horario se conservan por separado.
+En búsqueda, Java descarta filtros del modelo sin respaldo en la petición.
+La cancelación global es compartida y requiere consentimiento inequívoco
+del pasajero aceptado y confirmación del impacto. El historial completo
+genera un descriptor sin fechas, que puede retomarse localmente.

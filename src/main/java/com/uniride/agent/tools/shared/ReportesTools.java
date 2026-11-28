@@ -47,7 +47,8 @@ public class ReportesTools {
     @Tool(name = DESCARGA_HISTORIAL_PDF, description = """
             Prepara una solicitud de descarga autenticada del historial personal de viajes en PDF.
             Úsala ante una solicitud explícita de exportar o descargar el historial. Java resuelve los filtros
-            del mensaje actual. Invócala sin argumentos. El archivo se genera al descargarlo.
+            de la conversación. Para el historial completo no requiere fechas. Invócala sin argumentos.
+            Devuelve el descriptor para el endpoint autenticado de descarga.
             """)
     public DescargaHistorialPdfRespuesta prepararDescargaHistorialPdf(ToolContext contexto) {
         usuarios.usuarioActual();

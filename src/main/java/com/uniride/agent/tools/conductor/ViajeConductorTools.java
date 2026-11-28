@@ -3,16 +3,15 @@ package com.uniride.agent.tools.conductor;
 import static com.uniride.agent.conversation.Aclaraciones.faltantes;
 import static com.uniride.agent.conversation.Aclaraciones.filtrosDeRuta;
 import static com.uniride.agent.conversation.Aclaraciones.filtrosViaje;
-import static com.uniride.agent.conversation.Aclaraciones.salidasAmbiguas;
 import static com.uniride.agent.conversation.CoordinacionConductorIntent.Accion.*;
 import static com.uniride.agent.tools.conductor.CoordinacionAgentTools.*;
 
 import com.uniride.agent.confirmation.ConfirmationService;
 import com.uniride.agent.conversation.Aclaraciones.Campo;
-import com.uniride.agent.conversation.Aclaraciones.Salida;
 import com.uniride.agent.conversation.Aclaraciones;
 import com.uniride.agent.conversation.AgentConversationStore;
 import com.uniride.agent.conversation.CoordinacionConductorIntent.Turno;
+import com.uniride.agent.conversation.IntencionAclarable;
 import com.uniride.agent.conversation.SeleccionRutaViaje;
 import com.uniride.agent.dto.*;
 import com.uniride.agent.dto.EstadoOperacion;
@@ -32,6 +31,7 @@ import com.uniride.services.NotificacionService;
 import com.uniride.services.UsuarioService;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -55,6 +55,7 @@ public class ViajeConductorTools {
     private final Clock clock;
     private final NotificacionService notificaciones;
     private static final String CREAR_VIAJE = "crearViaje";
+    private static final String REPROGRAMAR_VIAJE = "reprogramarViaje";
     private static final String RUTA_CAMBIO = "La ruta elegida cambió o ya no está disponible.";
 
     @Autowired
@@ -207,9 +208,8 @@ public class ViajeConductorTools {
     }
 
     @Tool(description = """
-            Prepara reprogramar la fecha y hora de un viaje propio del conductor. NO lo reprograma todavía.
-            Identifica el viaje por origen, destino, día, fecha y hora actuales, sin pedir IDs.
-            Si hay varias coincidencias pide más datos. El cambio se aplica al confirmar el resumen.
+            Prepara cambiar solo la fecha, solo la hora o ambas para una salida propia. Java identifica la próxima
+            salida o solicita seleccionar el viaje. Omite los datos que el usuario no indicó y distingue el horario actual del nuevo.
             """)
     public OperacionResumen reprogramarViaje(
             @ToolParam(description = "Origen de la ruta", required = false) String origen,
@@ -218,45 +218,75 @@ public class ViajeConductorTools {
             @ToolParam(description = "Fecha actual yyyy-MM-dd", required = false) LocalDate fecha,
             @ToolParam(description = "Hora actual HH:mm en 24 horas", required = false) LocalTime hora,
             @ToolParam(description = "Nueva fecha yyyy-MM-dd", required = false) LocalDate nuevaFecha,
-            @ToolParam(description = "Nueva hora HH:mm en 24 horas", required = false) LocalTime nuevaHora) {
+            @ToolParam(description = "Nueva hora HH:mm en 24 horas", required = false) LocalTime nuevaHora,
+            ToolContext contexto) {
         if (!rol(Rol.CONDUCTOR))
             return new OperacionResumen(EstadoOperacion.ERROR, null, "Solo un conductor puede reprogramar viajes.");
         var campos = filtrosViaje(origen, destino, dia);
-        if (nuevaFecha == null) campos.add(Campo.NUEVA_FECHA.obligatorio());
-        if (nuevaHora == null) campos.add(Campo.NUEVA_HORA.obligatorio());
-        if (!campos.isEmpty()) return faltantes("reprogramarViaje", campos);
+        if (!campos.isEmpty()) return faltantes(REPROGRAMAR_VIAJE, campos);
+        var turno = contexto != null && contexto.getContext().get(IntencionAclarable.CONTEXTO_REPROGRAMACION)
+                instanceof IntencionAclarable.Reprogramacion estado ? estado : null;
+        var borrador = turno == null ? null : turno.borrador();
+        var ajuste = borrador == null ? null : borrador.ajuste();
+        var viaje = borrador == null ? null : borrador.viajeElegido();
         try {
-            var viajes = consultas.identificarViajesConductor(origen, destino, dia, fecha, hora);
-            if (viajes.isEmpty())
-                return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, "No encontré un viaje propio con esos datos.");
-            if (viajes.getTotalElements() > 1)
-                return salidasAmbiguas("reprogramarViaje", new OperacionResumen(EstadoOperacion.AMBIGUO, null,
-                        "Coinciden varios viajes: " + viajes.stream()
-                                .map(v -> v.fecha() + " " + v.hora() + " " + v.origen() + " → " + v.destino())
-                                .collect(Collectors.joining("; ")) + ". Indica cuál."),
-                        viajes.getTotalElements() == viajes.getNumberOfElements(), viajes.stream()
-                                .map(v -> new Salida(v.origen(), v.destino(), v.fecha(), v.hora())).toList());
-            if (sinFiltros(origen, destino, dia, fecha, hora)) return identificarSalida("reprogramarViaje");
-            return confirmaciones.prepararReprogramacionViaje(viajes.getContent().getFirst().viajeId(),
-                    nuevaFecha, nuevaHora);
+            if (viaje == null) {
+                var candidatos = consultas.identificarViajesConductor(origen, destino, dia, fecha, hora).getContent();
+                if (candidatos.isEmpty())
+                    return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null,
+                            "No encontré un viaje propio futuro y programado con esos datos.");
+                if (ajuste != null && ajuste.proximo()) {
+                    var primero = candidatos.getFirst();
+                    candidatos = candidatos.stream().filter(v -> v.fecha().equals(primero.fecha())
+                            && v.hora().equals(primero.hora())).toList();
+                }
+                if (candidatos.size() > 1) {
+                    var resultado = new OperacionResumen(EstadoOperacion.AMBIGUO, null,
+                            "Coinciden varios viajes. Selecciona cuál quieres reprogramar.");
+                    if (turno == null) return resultado;
+                    var opciones = borrador.conCandidatos(candidatos);
+                    turno.actualizar().accept(opciones);
+                    return resultado.conAclaracion(opciones.formularioViaje());
+                }
+                viaje = candidatos.getFirst();
+                if (turno != null) turno.actualizar().accept(borrador.conViajeElegido(viaje));
+            } else if (!consultas.sigueReprogramable(viaje)) {
+                return new OperacionResumen(EstadoOperacion.ERROR, null,
+                        "La salida elegida cambió o ya no se puede reprogramar. Consulta tus viajes y vuelve a elegir.");
+            }
+            if (ajuste != null) {
+                if (ajuste.conservar() == Campo.NUEVA_FECHA && nuevaFecha == null) nuevaFecha = viaje.fecha();
+                if (ajuste.conservar() == Campo.NUEVA_HORA && nuevaHora == null) nuevaHora = viaje.hora();
+                if (ajuste.desplazarHoras() != 0 && nuevaFecha == null && nuevaHora == null) {
+                    var desplazada = LocalDateTime.of(viaje.fecha(), viaje.hora()).plusHours(ajuste.desplazarHoras());
+                    nuevaFecha = desplazada.toLocalDate();
+                    nuevaHora = desplazada.toLocalTime();
+                }
+            }
+            if (nuevaFecha == null) campos.add(Campo.NUEVA_FECHA.obligatorio());
+            if (nuevaHora == null) campos.add(Campo.NUEVA_HORA.obligatorio());
+            if (!campos.isEmpty()) {
+                return new OperacionResumen(EstadoOperacion.DATOS_FALTANTES, null,
+                        "Salida actual: " + describir(viaje) + ". "
+                                + (campos.size() == 2 ? "Indica la nueva fecha y hora."
+                                : nuevaFecha == null ? "Indica la nueva fecha." : "Indica la nueva hora en formato de 24 horas."))
+                        .conAclaracion(Aclaraciones.crear(REPROGRAMAR_VIAJE, campos.toArray(CampoAclaracion[]::new)));
+            }
+            return confirmaciones.prepararReprogramacionViaje(viaje.viajeId(), nuevaFecha, nuevaHora);
         } catch (CamposInvalidosException | SalidaConPocaAnticipacionException e) {
-            return corregirHorario("reprogramarViaje", nuevaFecha, Campo.NUEVA_FECHA, Campo.NUEVA_HORA, e.getMessage());
+            return corregirHorario(REPROGRAMAR_VIAJE, nuevaFecha, Campo.NUEVA_FECHA, Campo.NUEVA_HORA, e.getMessage());
         } catch (BusinessException | ResourceNotFoundException | NoPermitidoException e) {
             return new OperacionResumen(EstadoOperacion.ERROR, null, e.getMessage());
         }
     }
 
-    private static OperacionResumen identificarSalida(String operacion) {
-        return new OperacionResumen(EstadoOperacion.DATOS_FALTANTES, null, "Indica un dato que identifique el viaje.")
-                .conAclaracion(Aclaraciones.alternativa(operacion, Campo.ORIGEN, Campo.DESTINO, Campo.FECHA, Campo.HORA));
-    }
-
-    private boolean sinFiltros(String origen, String destino, String dia, LocalDate fecha, LocalTime hora) {
-        return blanco(origen) && blanco(destino) && blanco(dia) && fecha == null && hora == null;
+    public OperacionResumen reprogramarViaje(String origen, String destino, String dia, LocalDate fecha, LocalTime hora,
+                                            LocalDate nuevaFecha, LocalTime nuevaHora) {
+        return reprogramarViaje(origen, destino, dia, fecha, hora, nuevaFecha, nuevaHora, null);
     }
 
     private OperacionResumen corregirHorario(String operacion, LocalDate fecha, Campo campoFecha, Campo campoHora, String mensaje) {
-        AclaracionAgente aclaracion = fecha.isBefore(LocalDate.now(clock))
+        AclaracionAgente aclaracion = fecha != null && fecha.isBefore(LocalDate.now(clock))
                 ? Aclaraciones.crear(operacion, campoFecha.obligatorio())
                 : Aclaraciones.alternativa(operacion, campoFecha, campoHora);
         return new OperacionResumen(EstadoOperacion.DATOS_FALTANTES, null, mensaje).conAclaracion(aclaracion);
@@ -279,7 +309,10 @@ public class ViajeConductorTools {
         return preparar(turno(contexto, COMPLETAR));
     }
 
-    @Tool(description = "Prepara cancelar un viaje propio y describe las consecuencias y penalidades.")
+    @Tool(description = """
+            Prepara cancelar el viaje completo y muestra el impacto. Solo para el conductor dueño o un pasajero aceptado
+            que pide cancelar para todos. Para una solicitud pendiente usa cancelarSolicitud.
+            """)
     public OperacionResumen cancelarViaje(ToolContext contexto) {
         return preparar(turno(contexto, CANCELAR));
     }
@@ -319,9 +352,13 @@ public class ViajeConductorTools {
                     case COMPLETAR -> List.of(EstadoViaje.EN_PROGRESO);
                     default -> List.of(EstadoViaje.PROGRAMADO);
                 };
-        var candidatos = consultas.viajesCoordinacion(pedido.filtros(), estados);
+        boolean aceptado = pedido.accion() == CANCELAR && rol(Rol.PASAJERO);
+        var candidatos = aceptado ? consultas.viajesAceptados(pedido.filtros())
+                : consultas.viajesCoordinacion(pedido.filtros(), estados);
         if (candidatos.isEmpty()) {
-            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, "No encontré un viaje propio con esos datos.");
+            return new OperacionResumen(EstadoOperacion.NO_ENCONTRADO, null, aceptado
+                    ? "No encontré un viaje futuro programado con una solicitud aceptada tuya."
+                    : "No encontré un viaje propio con esos datos.");
         }
         if (candidatos.getTotalElements() > 1) {
             return elegir(turno, candidatos, "viaje", "Viaje", ViajeResumen::viajeId, this::describir);

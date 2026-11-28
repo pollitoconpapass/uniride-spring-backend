@@ -229,6 +229,67 @@ class CoordinacionConductorIntegrationTest {
         assertThat(avisos.estadoAvisosCancelacion(viaje.getId(), luis.getId())).isEmpty();
     }
 
+    @Test void pasajeroAceptadoDebePedirCancelacionGlobalYConfirmarElImpacto() {
+        var viaje = viaje(conductor, "HAMP House", 20, EstadoViaje.PROGRAMADO, true);
+        var aceptada = solicitud(viaje, ana);
+        var pendiente = solicitud(viaje, luis);
+        aceptada.setEstado(EstadoSolicitud.ACEPTADA);
+        solicitudes.save(aceptada);
+        autenticar(ana);
+
+        var retiro = pedir("Cancela mi solicitud aceptada al viaje con origen HAMP House");
+        assertThat(retiro.operacion()).isNull();
+        assertThat(retiro.message()).contains("no se puede retirar individualmente");
+        var propuesta = agente.chat("Quiero cancelar el viaje completo en el que me aceptaron",
+                retiro.conversationId());
+        assertThat(propuesta.operacion().confirmacion().resumen()).contains(
+                "HAMP House", "para todas las personas", "LEVE", "CANCELADA: 2", "se avisará al conductor");
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(estado(pendiente)).isEqualTo(EstadoSolicitud.PENDIENTE);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+
+        assertThat(agente.chat("sí", propuesta.conversationId()).message()).contains("penalidad LEVE");
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.CANCELADA);
+        assertThat(estado(pendiente)).isEqualTo(EstadoSolicitud.CANCELADA);
+        assertThat(penalidades.existsByViajeId(viaje.getId())).isTrue();
+        assertThat(notificaciones.findByUsuarioIdOrderByFechaEnvioDesc(conductor.getId())).isNotEmpty();
+        assertThat(agente.chat("sí", propuesta.conversationId()).message()).contains("ya");
+    }
+
+    @Test void pasajeroPendienteNoPuedePrepararLaCancelacionDeTodoElViaje() {
+        var viaje = viaje(conductor, "HAMP House", 40, EstadoViaje.PROGRAMADO, true);
+        solicitud(viaje, ana);
+        autenticar(ana);
+
+        var respuesta = pedir("Cancela el viaje completo");
+        assertThat(respuesta.operacion().confirmacion()).isNull();
+        assertThat(respuesta.message()).contains("solicitud aceptada tuya");
+        assertThatThrownBy(() -> confirmaciones.prepararGestionViaje(
+                com.uniride.agent.confirmation.TipoOperacion.CANCELAR_VIAJE, viaje.getId()))
+                .isInstanceOf(com.uniride.exceptions.NoPermitidoException.class);
+    }
+
+    @Test void reprogramarLaProximaSalidaConservaLaFechaYAplicaElCambioSoloAlConfirmar() {
+        viaje(conductor, "Pasada", -4, EstadoViaje.PROGRAMADO, false);
+        var proxima = viaje(conductor, "Surco", 40, EstadoViaje.PROGRAMADO, false);
+        var posterior = viaje(conductor, "Chorrillos", 50, EstadoViaje.PROGRAMADO, false);
+        viaje(usuario("Otro conductor", Rol.CONDUCTOR), "Ajena", 30, EstadoViaje.PROGRAMADO, false);
+
+        var aclaracion = pedir("Cambia la hora de mi próximo viaje");
+        assertThat(aclaracion.aclaracion().campos()).extracting(campo -> campo.id()).containsExactly("nuevaHora");
+        var ambigua = agente.chat("a las 3", aclaracion.conversationId());
+        assertThat(ambigua.aclaracion().campos()).extracting(campo -> campo.id()).containsExactly("nuevaHora");
+        var propuesta = agente.chatVoz("11 a. m.", aclaracion.conversationId());
+        assertThat(propuesta.operacion().confirmacion().resumen()).contains("Surco");
+        assertThat(viajes.findById(proxima.getId()).orElseThrow().getHora()).isEqualTo(proxima.getHora());
+
+        agente.chat("sí", propuesta.conversationId());
+        var actualizada = viajes.findById(proxima.getId()).orElseThrow();
+        assertThat(actualizada.getFecha()).isEqualTo(proxima.getFecha());
+        assertThat(actualizada.getHora()).isEqualTo(java.time.LocalTime.of(11, 0));
+        assertThat(viajes.findById(posterior.getId()).orElseThrow().getHora()).isEqualTo(posterior.getHora());
+    }
+
     @Test void exigeNuevaConfirmacionSiCambiaLaPenalidadAntesDeLaCancelacion() {
         var viaje = viaje(conductor, "San Borja", 24, EstadoViaje.PROGRAMADO, true);
         viaje.setHora(viaje.getHora().plusMinutes(4));
@@ -259,7 +320,10 @@ class CoordinacionConductorIntegrationTest {
         assertThatThrownBy(() -> confirmaciones.confirmar(propuesta.operacion().confirmacion().id()))
                 .isInstanceOf(ResourceNotFoundException.class);
         autenticar(ana);
-        assertThatThrownBy(() -> pedir("Cancela el viaje #" + viaje.getId())).isInstanceOf(NoPermitidoException.class);
+        assertThat(pedir("Cancela el viaje #" + viaje.getId()).operacion()).isNull();
+        var cancelacionSinAceptacion = pedir("Cancela el viaje completo #" + viaje.getId());
+        assertThat(cancelacionSinAceptacion.operacion().confirmacion()).isNull();
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
 
         autenticar(conductor);
         var historico = viaje(conductor, "Centro", -72, EstadoViaje.CANCELADO, true);

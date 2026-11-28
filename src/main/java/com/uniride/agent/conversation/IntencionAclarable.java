@@ -7,7 +7,6 @@ import com.uniride.agent.conversation.Aclaraciones.Campo;
 import com.uniride.agent.dto.AclaracionAgente;
 import com.uniride.agent.dto.ViajeResumen;
 import com.uniride.agent.dto.OpcionAclaracion;
-import com.uniride.agent.dto.OpcionAclaracion;
 import com.uniride.enums.Rol;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -26,6 +25,27 @@ public final class IntencionAclarable {
     private static final String INICIO = "^(?:por favor,? )?(?:ahora )?(?:(?:quiero|quisiera|necesito|puedes|podrias|ayudame a) )?";
     private static final Pattern OTRA_CREACION = Pattern.compile(INICIO + "cre(?:a|ar) (?:otr[oa]|un[oa] mas)$");
     private static final Pattern CAMBIAR_HORA = Pattern.compile(INICIO + "(?:cambia|cambiar|modifica|modificar) la hora$");
+    private static final String AJUSTAR_SALIDA = "(?:reprogram\\w*|cambi\\w*|modific\\w*|ajust\\w*|adelant\\w*|atras\\w*)";
+    private static final Pattern CAMBIO_SALIDA = Pattern.compile("^" + AJUSTAR_SALIDA
+            + " (?:.*\\b)?(?:viaje|salida)\\b");
+    private static final Pattern MOVER_SALIDA = Pattern.compile("^(?:pasalo|muevelo|salir (?:mas tarde|mas temprano))\\b");
+    private static final Pattern DESPLAZAMIENTO = Pattern.compile("^(adelant\\w*|atras\\w*) (una|un|\\d{1,2}) horas?\\b");
+    private static final String HORA_SIN_PERIODO = "(?:[1-9]|1[0-2])(?: y (?:media|cuarto))?";
+    private static final Pattern HORA_AMBIGUA = Pattern.compile("\\ba las? " + HORA_SIN_PERIODO
+            + "(?=$|[ ,;.!?])|^" + HORA_SIN_PERIODO + "$");
+    private static final Pattern MERIDIANO = Pattern.compile("(?iu)\\b([ap])\\. *m\\.?(?!\\p{L})");
+    private static final Pattern BUSQUEDA_VIAJES = Pattern.compile("^(?:(?:busc|muestr|ensen|consult|encuentr)\\w*"
+            + "\\b.*\\b(?:viajes?|movilidad|salidas?)|(?:que|hay) (?:viajes?|movilidad|salidas?))\\b");
+    private static final Pattern FRANJA_BUSQUEDA = Pattern.compile("\\b(madrugada|temprano|por la manana|"
+            + "mediodia|(?:por la )?tarde|(?:por la )?noche)\\b");
+    private static final String HORA_BUSQUEDA = "\\d{1,2}(?::\\d{2})?";
+    private static final String PERIODO_HORA = "(?:a ?m|p ?m|de la (?:manana|tarde|noche|madrugada))";
+    private static final Pattern RANGO_BUSQUEDA = Pattern.compile("\\b(?:de|desde|entre) (las )?(" + HORA_BUSQUEDA
+            + ")(?: (" + PERIODO_HORA + "))? (?:a|hasta|y) (?:las )?(" + HORA_BUSQUEDA
+            + ")(?: (" + PERIODO_HORA + "))?\\b");
+    private static final Pattern LIMITE_BUSQUEDA = Pattern.compile("\\b(hasta|a partir de) (?:las )?("
+            + HORA_BUSQUEDA + "(?: " + PERIODO_HORA + ")?)\\b");
+    public static final String CONTEXTO_REPROGRAMACION = "reprogramacion";
     private static final Pattern MISMO_ORIGEN = Pattern.compile(INICIO + "(?:usa|usar|conserva|conservar) el mismo origen$");
     private static final Pattern VARIAS_ACCIONES = Pattern.compile("[.!?]\\s+\\S|\\b(?:y|e|o|luego|ademas|tambien) "
             + "(?:crea|publica|programa|reprograma|registra|modifica|edita|activa|desactiva|solicita|"
@@ -39,9 +59,10 @@ public final class IntencionAclarable {
             + "(origen actual|destino actual|nuevo origen|puntos? de referencia|referencias|capacidad(?: m[aá]xima)?|"
             + "zonas sin parada|nota de contribuci[oó]n|nueva fecha|nueva hora|tipo de compensaci[oó]n|preferencia|"
             + "d[ií]a(?: de la semana)?|origen|destino|fecha|hora)\\s*(?::\\s*|\\s+)(?:de\\s+(?=[+-]?\\d))?");
-    private static final Pattern ORIGEN_EXPLICITO = Pattern.compile("(?iu)\\b(?:desde|(?:ruta|viaje|salida|solicitud|cupo|reserva) de) "
-            + "([\\p{L}\\p{N}][\\p{L}\\p{N} .’'()-]{0,254}?)(?=$|[.,;!?]| (?:a |hacia |con |por |del? \\d|el \\d))");
-    private static final Pattern DESTINO_VIAJE = Pattern.compile("(?iu)\\b(?:desde|(?:ruta|viaje|salida) de) [^,;!?]+? "
+    private static final Pattern ORIGEN_EXPLICITO = Pattern.compile("(?iu)\\b(?:desde|(?:rutas?|viajes?|salidas?|solicitud|cupo|reserva) de) "
+            + "([\\p{L}\\p{N}][\\p{L}\\p{N} .’'()-]{0,254}?)(?=$|[.,;!?]| (?:a |hacia |con |por |para |"
+            + "entre |hasta |a partir de |(?:pasado )?ma[nñ]ana\\b|hoy\\b|del? \\d|el \\d))");
+    private static final Pattern DESTINO_VIAJE = Pattern.compile("(?iu)\\b(?:desde|(?:rutas?|viajes?|salidas?) de) [^,;!?]+? "
             + "(?:a (?!las? )|hacia )(?:la |el )?([\\p{L}\\p{N}][\\p{L}\\p{N} .’'()-]{0,254}?)"
             + "(?=$|[.,;!?]| (?:a las? |con |del? \\d|el \\d|para |por favor))");
     private static final Pattern RUTA_POR_TEXTO = Pattern.compile("(?iu)^ruta(?: registrada)?\\s*:\\s*(.+)$");
@@ -51,7 +72,7 @@ public final class IntencionAclarable {
             "dieciocho", "diecinueve", "veinte");
     private static final Pattern SIGUIENTE_PAGINA = Pattern.compile("^(?:siguiente pagina|pagina siguiente|(?:ver )?mas rutas)$");
     private static final Pattern PAGINA_ANTERIOR = Pattern.compile("^(?:pagina anterior|anterior pagina)$");
-    private static final Pattern NUEVO_HORARIO = Pattern.compile("\\bpara (?:el )?([^.!?]+)");
+    private static final Pattern NUEVO_HORARIO = Pattern.compile("\\bpara (?:el )?(.+)$");
     private static final Pattern ENTERO = Pattern.compile("(?iu)^([+-]?\\d+|un[oa]?|dos|tres|cuatro|cinco|seis)"
             + "(?: pasajeros?)?$");
     private static final Pattern PETICION = Pattern.compile("^(?:por favor,? )?(?:ahora )?(?:"
@@ -94,8 +115,9 @@ public final class IntencionAclarable {
     }
 
     public enum Accion {
-        CREAR_RUTA("crearRuta", Rol.CONDUCTOR, "(?:crea|crear|publica|publicar) (?:una |otra |mi |nueva )?ruta(?: mas)?",
-                "cre(?:a|ar|es)|public(?:a|ar|es)|regist(?:ra|rar|res)", "ruta",
+        CREAR_RUTA("crearRuta", Rol.CONDUCTOR, "(?:crea|crear|publica|publicar|registra|registrar|agrega|agregar|anade|anadir)"
+                + " (?:una |otra |mi )?(?:nueva )?ruta(?: nueva| mas)?",
+                "cre(?:a|ar|es)|public(?:a|ar|es)|regist(?:ra|rar|res)|agreg(?:a|ar|ues)|anad(?:e|ir|as)", "ruta",
                 ORIGEN, REFERENCIAS, CAPACIDAD, ZONAS_SIN_PARADA, NOTA_CONTRIBUCION),
         EDITAR_RUTA("editarRuta", Rol.CONDUCTOR, "(?:edita|editar|actualiza|actualizar|modifica|modificar) (?:una |la |mi )?ruta",
                 "edit(?:a|ar|es)|actualiz(?:a|ar|es)|modifi(?:ca|car|ques)", "ruta",
@@ -145,8 +167,12 @@ public final class IntencionAclarable {
 
     public record Contexto(Accion accion, String origen, String destino, String fecha, String hora) { }
 
+    public record AjusteSalida(boolean proximo, Campo conservar, int desplazarHoras) { }
+
+    public record Reprogramacion(Borrador borrador, java.util.function.Consumer<Borrador> actualizar) { }
+
     public record Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje,
-            Map<String, ViajeResumen> opcionesViaje, ViajeResumen viajeElegido)
+            Map<String, ViajeResumen> opcionesViaje, ViajeResumen viajeElegido, AjusteSalida ajuste)
             implements AgentConversationStore.Draft {
         Borrador(Accion accion, Map<Campo, String> datos) { this(accion, datos, false); }
         Borrador(Accion accion, Map<Campo, String> datos, boolean todas) {
@@ -155,6 +181,11 @@ public final class IntencionAclarable {
 
         private Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje) {
             this(accion, datos, todas, rutaViaje, Map.of(), null);
+        }
+
+        private Borrador(Accion accion, Map<Campo, String> datos, boolean todas, SeleccionRutaViaje.Estado rutaViaje,
+                         Map<String, ViajeResumen> opciones, ViajeResumen elegido) {
+            this(accion, datos, todas, rutaViaje, opciones, elegido, null);
         }
 
         public Borrador {
@@ -179,7 +210,22 @@ public final class IntencionAclarable {
             var estado = rutaViaje;
             if (estado != null && campos.containsKey(RUTA.id())) estado = estado.elegir(campos.get(RUTA.id()));
             var seleccionado = opcionesViaje.getOrDefault(campos.getOrDefault(VIAJE.id(), ""), viajeElegido);
-            return new Borrador(accion, valores, todas, estado, seleccionado == null ? opcionesViaje : Map.of(), seleccionado);
+            return new Borrador(accion, valores, todas, estado,
+                    seleccionado == null ? opcionesViaje : Map.of(), seleccionado, ajuste);
+        }
+
+        Borrador conAjuste(AjusteSalida nuevo) {
+            return new Borrador(accion, datos, todas, rutaViaje, opcionesViaje, viajeElegido, nuevo);
+        }
+
+        public Borrador conCandidatos(List<ViajeResumen> candidatos) {
+            var opciones = new LinkedHashMap<String, ViajeResumen>();
+            candidatos.forEach(viaje -> opciones.put(java.util.UUID.randomUUID().toString(), viaje));
+            return new Borrador(accion, datos, todas, rutaViaje, opciones, null, ajuste);
+        }
+
+        public Borrador conViajeElegido(ViajeResumen viaje) {
+            return new Borrador(accion, datos, todas, rutaViaje, Map.of(), viaje, ajuste);
         }
 
         private Borrador vincularViaje(String mensaje, List<ViajeResumen> recientes) {
@@ -216,6 +262,13 @@ public final class IntencionAclarable {
                 var filtros = continuar(Map.of(ORIGEN.id(), viaje.origen(), DESTINO.id(), viaje.destino(),
                         FECHA.id(), viaje.fecha().toString(), HORA.id(), viaje.hora().toString()));
                 return new Borrador(accion, filtros.datos(), false, null, Map.of(), viaje);
+            }
+            if (accion == Accion.REPROGRAMAR && viajeElegido == null && opcionesViaje.isEmpty()
+                    && lecturas.viajes().size() == 1 && (ajuste == null || !ajuste.proximo())
+                    && !datos.keySet().stream().anyMatch(List.of(ORIGEN, DESTINO, FECHA, HORA, DIA)::contains)
+                    && (MOVER_SALIDA.matcher(PETICION.matcher(texto).replaceFirst("")).find()
+                    || texto.matches(".*\\b(?:ese|este|dicho) viaje\\b.*"))) {
+                return conViajeElegido(lecturas.viajes().getFirst());
             }
             return vincularViaje(mensaje, lecturas.viajes());
         }
@@ -254,10 +307,9 @@ public final class IntencionAclarable {
         }
 
         public AclaracionAgente completar(AclaracionAgente esquema) {
-            var obligatorios = switch (accion) {
+            List<Campo> obligatorios = switch (accion) {
                 case CREAR_RUTA -> List.of(ORIGEN, REFERENCIAS, CAPACIDAD);
                 case CREAR_VIAJE -> List.of(FECHA, HORA);
-                case REPROGRAMAR -> List.of(NUEVA_FECHA, NUEVA_HORA);
                 case UNIRSE -> List.of(COMPENSACION);
                 default -> List.<Campo>of();
             };
@@ -321,7 +373,7 @@ public final class IntencionAclarable {
     public static Borrador inicioLocal(String mensaje, Contexto anterior, Clock clock) {
         Accion accion = detectar(mensaje, anterior);
         if (accion == null) return null;
-        String texto = normalizar(mensaje);
+        String texto = normalizar(MERIDIANO.matcher(mensaje).replaceAll("$1m"));
         if (CAMBIAR_HORA.matcher(texto).matches() && anterior != null && anterior.origen() != null
                 && anterior.fecha() != null && anterior.hora() != null
                 && (anterior.accion() == Accion.CREAR_VIAJE || anterior.accion() == Accion.REPROGRAMAR)) {
@@ -335,6 +387,19 @@ public final class IntencionAclarable {
         }
         var coincidencia = accion.intencion.matcher(texto);
         if (RECHAZO.matcher(texto).find() || VARIAS_ACCIONES.matcher(texto).find()) return null;
+        var ajuste = accion == Accion.REPROGRAMAR ? ajuste(texto) : null;
+        boolean mover = MOVER_SALIDA.matcher(PETICION.matcher(texto).replaceFirst("")).find();
+        if (ajuste != null && (ajuste.proximo() || ajuste.conservar() != null || ajuste.desplazarHoras() != 0 || mover)) {
+            var datos = extraerReprogramacion(mensaje, clock, ajuste);
+            if (mover && anterior != null && (anterior.accion() == Accion.REPROGRAMAR
+                    || anterior.accion() == Accion.CREAR_VIAJE) && anterior.fecha() != null && anterior.hora() != null) {
+                datos.put(FECHA, anterior.fecha());
+                datos.put(HORA, anterior.hora());
+                if (anterior.origen() != null) datos.put(ORIGEN, anterior.origen());
+                if (anterior.destino() != null) datos.put(DESTINO, anterior.destino());
+            }
+            return new Borrador(accion, datos).conAjuste(ajuste);
+        }
         if (!coincidencia.find()) return new Borrador(accion, Map.of());
         // The explicit bare request or labeled data can be resolved without asking the model.
         if (coincidencia.end() == texto.length()) return new Borrador(accion, Map.of());
@@ -347,23 +412,27 @@ public final class IntencionAclarable {
         var clausula = clausulaAutorizada(herramienta, mensaje, rol);
         if (clausula == null) return null;
         var accion = clausula.accion();
-        var datos = extraer(clausula.texto(), accion.campos, clock);
         String texto = normalizar(clausula.texto());
+        var ajuste = accion == Accion.REPROGRAMAR ? ajuste(texto) : null;
+        var datos = ajuste == null ? extraer(clausula.texto(), accion.campos, clock)
+                : extraerReprogramacion(clausula.texto(), clock, ajuste);
         for (var campo : accion.campos) {
             Object dato = argumentos.get(accion.argumento(campo));
             if (dato == null || datos.containsKey(campo)) continue;
             var valor = validar(campo, dato.toString(), clock);
             if (valor != null && figuraComoCampo(campo, valor, texto)) datos.put(campo, valor);
         }
-        return new Borrador(accion, datos, accion == Accion.CANCELAR
+        var borrador = new Borrador(accion, datos, accion == Accion.CANCELAR
                 && CANCELAR_TODAS.matcher(PETICION.matcher(texto).replaceFirst("")).find());
+        return ajuste == null ? borrador : borrador.conAjuste(ajuste);
     }
 
     private record Clausula(Accion accion, String texto) { }
 
     private static Clausula clausulaAutorizada(String herramienta, String mensaje, Rol rol) {
         Clausula seleccion = null;
-        for (String frase : mensaje.split("(?iu)[.!?]\\s+|[;\\r\\n]+|\\b(?:y|e|o|adem[aá]s|tamb[ií]en|luego) "
+        for (String frase : MERIDIANO.matcher(mensaje).replaceAll("$1m").split(
+                "(?iu)[.!?]\\s+|[;\\r\\n]+|\\b(?:y|e|o|adem[aá]s|tamb[ií]en|luego) "
                 + "(?=(?:crea|programa|publica|edita|modifica|elimina|reprograma|solicita|cancela|muestra|consulta)\\w*\\b)")) {
             String texto = normalizar(frase);
             if (RECHAZO.matcher(texto).find()) return null;
@@ -497,22 +566,122 @@ public final class IntencionAclarable {
         String texto = normalizar(mensaje);
         if (NUEVO_TEMA.matcher(texto).find()) return true;
         String peticion = PETICION.matcher(texto).replaceFirst("");
+        if (CAMBIO_SALIDA.matcher(peticion).find()) return true;
         for (var accion : Accion.values()) if (accion.peticion.matcher(peticion).find()) return true;
         return false;
     }
 
+    public static boolean esBusquedaViajes(String mensaje) {
+        String texto = normalizar(mensaje);
+        return BUSQUEDA_VIAJES.matcher(PETICION.matcher(texto).replaceFirst("")).find()
+                && !VARIAS_ACCIONES.matcher(texto).find()
+                && !texto.matches(".*\\b(?:mis (?:proxim[oa]s? )?(?:viajes|salidas)|solicitudes|historial|estadisticas"
+                        + "|resumen|ranking|frecuencia)\\b.*");
+    }
+
+    public static int pasoPaginaBusqueda(String mensaje) {
+        String texto = normalizar(mensaje);
+        if (texto.matches("(?:muestra(?:me)? |ver )?(?:la )?(?:siguiente pagina|pagina siguiente|mas viajes)")) return 1;
+        return texto.matches("(?:muestra(?:me)? |ver )?(?:la )?(?:pagina anterior|anterior pagina)") ? -1 : 0;
+    }
+
+    public static Map<String, Object> argumentosBusqueda(String mensaje, Map<?, ?> sugeridos, Clock clock) {
+        String texto = normalizar(MERIDIANO.matcher(mensaje).replaceAll("$1m"));
+        String calendario = texto;
+        var filtros = new LinkedHashMap<String, Object>();
+        var rango = RANGO_BUSQUEDA.matcher(texto);
+        var limite = LIMITE_BUSQUEDA.matcher(texto);
+        if (rango.find() && (rango.group(1) != null || rango.group().contains(":")
+                || rango.group(3) != null || rango.group(5) != null)) {
+            String periodoInicio = rango.group(3) == null && !rango.group(2).contains(":") ? rango.group(5) : rango.group(3);
+            filtros.put("horaDesde", horaBusqueda(rango.group(2) + (periodoInicio == null ? "" : " " + periodoInicio), clock));
+            filtros.put("horaHasta", horaBusqueda(rango.group(4) + (rango.group(5) == null ? "" : " " + rango.group(5)), clock));
+            calendario = rango.replaceFirst(" ");
+        } else if (limite.find() && (limite.group().contains(" las ") || limite.group(2).contains(":")
+                || limite.group(2).contains(" "))) {
+            filtros.put(limite.group(1).equals("hasta") ? "horaHasta" : "horaDesde",
+                    horaBusqueda(limite.group(2), clock));
+            calendario = limite.replaceFirst(" ");
+        }
+        var franja = FRANJA_BUSQUEDA.matcher(ContribucionIntent.sinHoras(calendario));
+        String periodo = franja.find() ? franja.group(1) : null;
+        if (periodo != null) calendario = calendario.replaceFirst("\\b" + periodo + "\\b", "");
+        var lugares = extraer(mensaje, List.of(ORIGEN, DESTINO), clock);
+        for (var lugar : List.of(ORIGEN, DESTINO)) {
+            var sugerido = sugeridos.get(lugar.id());
+            String valor = lugares.get(lugar);
+            if (valor == null && sugerido instanceof String literal && figuraComoCampo(lugar, literal, texto)) valor = literal;
+            if (valor != null) filtros.put(lugar.id(), valor);
+        }
+        try {
+            var fecha = ContribucionIntent.fechaConDiaSemana(ContribucionIntent.sinHoras(calendario), LocalDate.now(clock));
+            if (fecha != null) filtros.put("fecha", fecha.toString());
+            String dia = ContribucionIntent.diaSemana(calendario);
+            if (dia != null && fecha == null) filtros.put("dia", dia);
+            LocalTime reloj = ContribucionIntent.hora(calendario);
+            if (reloj != null) {
+                if (horaAmbigua(calendario)) throw new java.time.DateTimeException("Hora ambigua");
+                filtros.put("hora", reloj.toString());
+            }
+        } catch (java.time.DateTimeException invalida) {
+            throw new com.uniride.exceptions.CamposInvalidosException("Indica una fecha válida o una hora inequívoca para buscar viajes.");
+        }
+        if (periodo != null && !filtros.containsKey("hora"))
+            filtros.put("franja", periodo.replaceFirst("^por la ", "").toUpperCase(Locale.ROOT));
+        var pagina = Pattern.compile("\\bpagina (\\d{1,4})\\b").matcher(texto);
+        if (pagina.find()) filtros.put("pagina", Math.max(0, Integer.parseInt(pagina.group(1)) - 1));
+        return filtros;
+    }
+
+    private static String horaBusqueda(String literal, Clock clock) {
+        String hora = validar(NUEVA_HORA, literal, clock);
+        if (hora == null)
+            throw new com.uniride.exceptions.CamposInvalidosException("Indica las horas del rango en formato de 24 horas o con a. m. o p. m.");
+        return hora;
+    }
+
     private static Accion detectar(String mensaje, Contexto anterior) {
         String texto = normalizar(mensaje);
-        if (mensaje.stripLeading().startsWith("¿") && !texto.startsWith("puedes ") && !texto.startsWith("podrias ")) return null;
+        if (mensaje.stripLeading().startsWith("¿") && !PETICION_EN_PREGUNTA.matcher(texto).find()) return null;
         if (CAMBIAR_HORA.matcher(texto).matches()) return Accion.REPROGRAMAR;
+        if (reprogramacion(texto)) return Accion.REPROGRAMAR;
         if (OTRA_CREACION.matcher(texto).matches() && anterior != null
                 && (anterior.accion == Accion.CREAR_RUTA || anterior.accion == Accion.CREAR_VIAJE)) return anterior.accion;
         for (var accion : Accion.values()) if (accion.intencion.matcher(texto).find()) return accion;
         return null;
     }
 
+    private static boolean reprogramacion(String texto) {
+        String accion = PETICION.matcher(texto).replaceFirst("");
+        return CAMBIO_SALIDA.matcher(accion).find() || MOVER_SALIDA.matcher(accion).find();
+    }
+
+    private static AjusteSalida ajuste(String texto) {
+        String pedido = PETICION.matcher(texto).replaceFirst("");
+        var relativo = DESPLAZAMIENTO.matcher(pedido);
+        int horas = 0;
+        if (relativo.find()) {
+            horas = relativo.group(2).matches("\\d+") ? Integer.parseInt(relativo.group(2)) : 1;
+            if (relativo.group(1).startsWith("adelant")) horas = -horas;
+        }
+        Campo conservar = texto.matches(".*\\bla hora\\b.*") || pedido.startsWith("salir ") ? NUEVA_FECHA
+                : texto.matches(".*\\bla fecha\\b.*") || pedido.matches("^(?:pasalo|muevelo) para .*") ? NUEVA_HORA : null;
+        return new AjusteSalida(texto.matches(".*\\bproxim[oa] (?:viaje|salida)\\b.*"), conservar, horas);
+    }
+
     private static boolean etiquetado(String mensaje) {
         return ETIQUETA.matcher(mensaje.strip()).find();
+    }
+
+    private static EnumMap<Campo, String> extraerReprogramacion(String mensaje, Clock clock, AjusteSalida ajuste) {
+        var datos = extraer(mensaje, Accion.REPROGRAMAR.campos, clock);
+        String texto = normalizar(mensaje);
+        if (ajuste.conservar() == NUEVA_FECHA && !datos.containsKey(NUEVA_HORA)
+                && !texto.matches(".*\\b(?:actual|actualmente|programad[oa])\\b.*")) {
+            String hora = datos.remove(HORA);
+            if (hora != null && !horaAmbigua(texto)) datos.put(NUEVA_HORA, hora);
+        }
+        return datos;
     }
 
     private static EnumMap<Campo, String> extraer(String mensaje, List<Campo> campos, Clock clock) {
@@ -531,7 +700,9 @@ public final class IntencionAclarable {
         if (campo != null) agregar(encontrados, campo, texto.substring(inicio), clock);
         var origen = ORIGEN_EXPLICITO.matcher(texto);
         var campoOrigen = campos.contains(ORIGEN) ? ORIGEN : ORIGEN_ACTUAL;
-        if (campos.contains(campoOrigen) && !encontrados.containsKey(campoOrigen) && origen.find())
+        if (campos.contains(campoOrigen) && !encontrados.containsKey(campoOrigen) && origen.find()
+                && !normalizar(origen.group(1)).matches("(?:(?:pasado )?manana|hoy|lunes|martes|miercoles"
+                        + "|jueves|viernes|sabado|domingo)"))
             agregar(encontrados, campoOrigen, origen.group(1), clock);
         if (campos.contains(DESTINO) && !encontrados.containsKey(DESTINO)) {
             var destino = DESTINO_VIAJE.matcher(texto);
@@ -543,14 +714,15 @@ public final class IntencionAclarable {
             if (horario.find()) {
                 var nuevo = horario.group(1);
                 if (campos.contains(NUEVA_FECHA) && !encontrados.containsKey(NUEVA_FECHA))
-                    agregar(encontrados, NUEVA_FECHA, ContribucionIntent.sinHoras(nuevo), clock);
+                    agregar(encontrados, NUEVA_FECHA, diaNuevo(ContribucionIntent.sinHoras(nuevo)), clock);
                 if (campos.contains(NUEVA_HORA) && !encontrados.containsKey(NUEVA_HORA))
                     agregarHora(encontrados, NUEVA_HORA, nuevo);
                 normalizado = normalizado.substring(0, horario.start());
-            } else if (campos.contains(NUEVA_FECHA) && campos.contains(FECHA)
-                    && !normalizado.matches(".*\\b(?:del? \\d+|actualmente|programad[oa] para)\\b.*")) {
-                // Without a distinction between old and new, only labeled dates are safe.
-                return encontrados;
+            } else if (!campos.contains(FECHA) && !campos.contains(HORA)) {
+                if (campos.contains(NUEVA_FECHA) && !encontrados.containsKey(NUEVA_FECHA))
+                    agregar(encontrados, NUEVA_FECHA, diaNuevo(ContribucionIntent.sinHoras(normalizado)), clock);
+                if (campos.contains(NUEVA_HORA) && !encontrados.containsKey(NUEVA_HORA))
+                    agregarHora(encontrados, NUEVA_HORA, normalizado);
             }
         }
         if (campos.contains(FECHA) && !encontrados.containsKey(FECHA))
@@ -561,11 +733,21 @@ public final class IntencionAclarable {
 
     private static void agregarHora(Map<Campo, String> datos, Campo campo, String texto) {
         try {
+            if (campo == NUEVA_HORA && horaAmbigua(texto)) return;
             var hora = ContribucionIntent.hora(texto);
             if (hora != null) datos.put(campo, hora.toString());
         } catch (java.time.DateTimeException invalida) {
             // The callback will request a corrected time.
         }
+    }
+
+    private static String diaNuevo(String texto) {
+        return texto.strip().replaceFirst("^(?:el )?(lunes|martes|miercoles|jueves|viernes|sabado|domingo)$", "este $1");
+    }
+
+    private static boolean horaAmbigua(String texto) {
+        return HORA_AMBIGUA.matcher(texto).find()
+                && !texto.matches(".*(?:\\b[ap]\\.? *m\\.?$|\\bde la (?:manana|tarde|noche|madrugada)\\b.*)");
     }
 
     private static Campo alias(String etiqueta, List<Campo> campos) {
@@ -593,8 +775,10 @@ public final class IntencionAclarable {
             return switch (campo) {
                 case CAPACIDAD -> entero(valor);
                 case FECHA, NUEVA_FECHA -> java.util.Objects.toString(
-                        ContribucionIntent.fecha(normalizar(valor), LocalDate.now(clock)), null);
-                case HORA, NUEVA_HORA -> hora(valor);
+                        ContribucionIntent.fechaConDiaSemana(campo == NUEVA_FECHA ? diaNuevo(normalizar(valor)) : normalizar(valor),
+                                LocalDate.now(clock)), null);
+                case HORA -> hora(valor);
+                case NUEVA_HORA -> horaAmbigua(normalizar(valor)) ? null : hora(valor);
                 case COMPENSACION -> com.uniride.enums.TipoCompensacion.valueOf(normalizar(valor)
                         .replaceFirst("^(?:prefiero(?: compensar con)?|con|compensar con) +", "")
                         .toUpperCase(Locale.ROOT)).name();

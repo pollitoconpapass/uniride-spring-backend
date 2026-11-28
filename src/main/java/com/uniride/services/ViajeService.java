@@ -385,9 +385,10 @@ public class ViajeService {
 
     @Transactional(readOnly = true)
     public ImpactoCancelacion evaluarCancelacion(Viaje viaje) {
+        Usuario usuario = usuarioService.usuarioActual();
+        autorizarCancelacion(viaje, usuario);
         Duration hastaSalida = validarCancelacion(viaje, LocalDateTime.now(clock));
-        return impactoCancelacion(hastaSalida, solicitudesAfectadas(viaje.getId()),
-                usuarioService.usuarioActual().getId());
+        return impactoCancelacion(hastaSalida, solicitudesAfectadas(viaje.getId()), usuario.getId());
     }
 
     @Transactional
@@ -403,17 +404,7 @@ public class ViajeService {
         Viaje viaje = viajeRepository.bloquearParaAceptar(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"));
 
-        boolean esConductor = viaje.getRuta().getConductor().getId().equals(usuario.getId());
-        boolean esAutor = viaje.getCanceladoPor() != null
-                && viaje.getCanceladoPor().getId().equals(usuario.getId());
-        if (!esConductor && !esAutor) {
-            boolean aceptada = solicitudRepository.existsByViajeIdAndPasajeroIdAndEstadoIn(
-                    id, usuario.getId(), List.of(EstadoSolicitud.ACEPTADA));
-            if (!aceptada) {
-                throw new NoPermitidoException(
-                        "Solo el conductor o un pasajero con solicitud aceptada puede cancelar el viaje");
-            }
-        }
+        autorizarCancelacion(viaje, usuario);
 
         if (viaje.getEstado() == EstadoViaje.CANCELADO) {
             return viajeMapper.toViajeRespuesta(viaje, "El viaje ya estaba cancelado");
@@ -488,6 +479,14 @@ public class ViajeService {
         }
 
         return viajeMapper.toViajeRespuesta(cancelado, mensajeActor);
+    }
+
+    public void autorizarCancelacion(Viaje viaje, Usuario usuario) {
+        if (viaje.getRuta().getConductor().getId().equals(usuario.getId())
+                || viaje.getCanceladoPor() != null && viaje.getCanceladoPor().getId().equals(usuario.getId())
+                || solicitudRepository.existsByViajeIdAndPasajeroIdAndEstadoIn(
+                        viaje.getId(), usuario.getId(), List.of(EstadoSolicitud.ACEPTADA))) return;
+        throw new NoPermitidoException("Solo el conductor o un pasajero con solicitud aceptada puede cancelar el viaje");
     }
 
     private Duration validarCancelacion(Viaje viaje, LocalDateTime ahora) {
