@@ -33,17 +33,19 @@ public interface ViajeRepository extends JpaRepository<Viaje, Long> {
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"ruta.conductor"})
     @Query("SELECT v FROM Viaje v JOIN v.ruta r "
             + "WHERE r.conductor.id = :conductorId AND v.estado = :estado AND r.estado <> :rutaEliminada "
-            + "AND LOWER(r.origen) LIKE CONCAT('%', COALESCE(:origen, ''), '%') "
-            + "AND LOWER(r.destino) LIKE CONCAT('%', COALESCE(:destino, ''), '%') "
+            + "AND LOWER(r.origen) LIKE CONCAT('%', COALESCE(:origen, ''), '%') ESCAPE '!' "
+            + "AND LOWER(r.destino) LIKE CONCAT('%', COALESCE(:destino, ''), '%') ESCAPE '!' "
             + "AND LOWER(v.dia) = COALESCE(:dia, LOWER(v.dia)) "
             + "AND v.hora = COALESCE(:hora, v.hora) "
             + "AND v.fecha = COALESCE(:fecha, v.fecha) "
+            + "AND (v.fecha > :hoy OR (v.fecha = :hoy AND v.hora > :horaActual)) "
             + "ORDER BY v.fecha ASC, v.hora ASC, v.id ASC")
     Page<Viaje> identificarViajesAgente(@Param("conductorId") Long conductorId,
             @Param("origen") String origen, @Param("destino") String destino,
             @Param("dia") String dia, @Param("hora") LocalTime hora, @Param("fecha") LocalDate fecha,
             @Param("estado") EstadoViaje estado,
             @Param("rutaEliminada") com.uniride.enums.EstadoRuta rutaEliminada,
+            @Param("hoy") LocalDate hoy, @Param("horaActual") LocalTime horaActual,
             Pageable pageable);
 
     @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"ruta.conductor"})
@@ -184,7 +186,8 @@ public interface ViajeRepository extends JpaRepository<Viaje, Long> {
             + "AND LOWER(r.conductor.nombre) = COALESCE(:conductor, LOWER(r.conductor.nombre)) "
             + "ORDER BY v.fecha ASC, v.hora ASC, v.id ASC")
     Page<Viaje> identificarParaContribucion(@Param("pasajeroId") Long pasajeroId,
-            @Param("soloPropios") boolean soloPropios, @Param("origen") String origen, @Param("destino") String destino,
+            @Param("soloPropios") boolean soloPropios,
+            @Param("origen") String origen, @Param("destino") String destino,
             @Param("conductor") String conductor, @Param("dia") String dia,
             @Param("hora") LocalTime hora, @Param("fecha") LocalDate fecha,
             @Param("estado") EstadoViaje estado, @Param("rutaEliminada") com.uniride.enums.EstadoRuta rutaEliminada,

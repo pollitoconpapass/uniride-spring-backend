@@ -13,10 +13,10 @@ flowchart TD
     C[AgentController] --> S[AgentService]
     S --> M[AgentConversationStore: RAM limitada]
     S -->|Turno que necesita el modelo| CC[ChatClient / Groq]
-    CC --> R[AgentToolRegistry: recibos por petición]
+    CC --> R[AgentRouter: permisos y recibos por turno]
     S -->|Gestiona compensaciones y US29 en Java| R
     S -->|Completa reportes omitidos| R
-    R --> T[AgentTools]
+    R --> T[Tools de conductor, pasajero y compartidas]
     T --> Q[AgentQueryService: solo lectura]
     T --> A[EstadisticasService: reportes personales]
     T --> O[ContribucionService: estimación US29]
@@ -33,7 +33,7 @@ flowchart TD
 
 Java resuelve los turnos identificados de métodos de compensación y sugerencias US29. Cuando hace falta Groq, el modelo recibe las herramientas disponibles para el rol activo y la petición. Una preparación de rutas, viajes o solicitudes, o un listado de métodos interpretado por el modelo, puede terminar con el recibo de la herramienta tras la primera ronda con Groq. Los turnos que pueden incluir varias consultas conservan el flujo de varias herramientas.
 
-Las consultas recuperan datos autorizados, la herramienta de historial prepara una descarga y las herramientas de escritura preparan propuestas. Una decisión escrita en el chat o una petición a los endpoints dedicados resuelve la misma propuesta con `ConfirmationService`. `AgentToolRegistry` conserva el resultado real de cada callback y construye la parte estructurada de la respuesta con los datos entregados por Java.
+Las consultas recuperan datos autorizados, la herramienta de historial prepara una descarga y las herramientas de escritura preparan propuestas. Una decisión escrita en el chat o una petición a los endpoints dedicados resuelve la misma propuesta con `ConfirmationService`. `AgentRouter` conserva los recibos de los callbacks del turno. `AgentService` entrega la respuesta basada en esos recibos. [Arquitectura y selección por rol](agente_arquitectura.md)
 
 El modelo responde en texto natural. No se usa `.entity(ChatResponse.class)` ni `response_format=json_schema` durante tool calling: Groq no admite Structured Outputs junto con herramientas. No existe una herramienta `json` y la validación de herramientas permanece activada. Ver [diagnóstico y fuentes](auditoria-hardening-agente-ia.md).
 
@@ -86,6 +86,19 @@ Respuesta de consulta (IDs y contenidos son ilustrativos):
 Los cinco campos originales se conservan. `resultados` es un sobre extensible: `tipo` identifica la herramienta y `datos` contiene su resultado Java. Las listas originales siguen disponibles para los clientes existentes. `resolucionConfirmacion` se usa al resolver una propuesta por chat y contiene el estado y, cuando está disponible, el recibo de la confirmación persistida.
 
 Cuando faltan datos para continuar, `aclaracion` puede incluir los campos que Java solicita en ese turno. El mismo contrato está disponible por voz. [Esquema v1 y fixtures de Angular](agente_aclaraciones.md)
+
+Si el turno anterior buscó viajes, el backend conserva hasta diez resultados
+autorizados de esa página. «Inscríbeme al de San Borja» y «Quiero ir con Jose»
+pueden seleccionar por origen o conductor. Una referencia ambigua como «ese viaje»
+ofrece opciones del servidor. La elección queda vinculada a la conversación y a
+la aclaración. Al preparar se comprueba que el viaje seleccionado conserva su
+fecha, hora y ruta y sigue aceptando solicitudes. Después se requiere la
+confirmación de la propuesta.
+
+Las rutas y solicitudes propias recientes también se pueden usar con una
+referencia inequívoca. Un cambio de tema descarta las lecturas recientes.
+Los borradores personales conservan únicamente los cambios propuestos y sus
+formularios. Los envíos parciales y por voz se procesan localmente.
 
 Continuar sesión:
 
@@ -462,9 +475,15 @@ El registro, la edición y la eliminación pueden completarse en varios mensajes
 | `editarRuta` | Cambiar capacidad, origen, referencias, zonas sin parada o nota de una ruta propia | `EDITAR_RUTA` | `PUT /api/rutas/{id}` |
 | `eliminarRuta` | Eliminar una ruta propia; cancela sus viajes programados futuros | `ELIMINAR_RUTA` | `DELETE /api/rutas/{id}?confirmar=true` |
 | `reprogramarViaje` | Cambiar la fecha y hora de un viaje propio en estado `PROGRAMADO` | `REPROGRAMAR_VIAJE` | `PUT /api/viajes/{id}?confirmarImpacto=true` |
-| `cancelarSolicitud` | Cancelar una o varias solicitudes propias pendientes | `CANCELAR_SOLICITUD` | `PUT /api/solicitudes/{id}/cancelar` |
+| `cancelarSolicitud` | Retirar una solicitud propia pendiente o aceptada. El lote sigue limitado a pendientes | `CANCELAR_SOLICITUD` | `PUT /api/solicitudes/{id}/cancelar` |
 
-Rutas y viajes se identifican por origen, destino, día, fecha y hora actuales; el agente nunca recibe ni usa IDs. Las solicitudes se filtran por esos mismos datos y solo se consideran las `PENDIENTE` de viajes activos. Si hay varias coincidencias, no se prepara nada y se pide precisión al usuario. `editarRuta` envía solo los campos indicados y conserva el resto. `cancelarSolicitud` admite varias solicitudes solo cuando el usuario pidió cancelarlas todas; en ese caso la propuesta las enumera y se ejecutan en una misma transacción. Al confirmar se comparan el resumen y el estado persistido: si la ruta, el viaje o las solicitudes cambiaron, se rechaza con `409` y se debe preparar de nuevo.
+Java identifica rutas, viajes y solicitudes con filtros autorizados. Para
+`cancelarSolicitud`, una coincidencia múltiple muestra un selector v1 con
+referencias opacas. La propuesta vincula la solicitud y su estado. Si una
+pendiente pasa a aceptada antes de confirmar, se requiere una nueva propuesta
+que incluya la liberación del cupo. Las propuestas antiguas de retiro sin
+estado se validan como pendientes. Los lotes siguen siendo atómicos y se
+limitan a pendientes cuando el usuario pide cancelarlas todas.
 
 ## Errores y recuperación
 
@@ -723,5 +742,77 @@ Con un conductor, comprueba que `resultados` contiene un resultado de estadísti
 
 2. Busca `tipo: "prepararDescargaHistorialPdf"` y revisa `datos.urlDescarga`, `datos.nombreArchivo` y los filtros. En la petición combinada también se devuelve `tipo: "consultarMisEstadisticas"`.
 3. Abre `GET /api/historial/pdf` en Swagger y copia los filtros de `datos`. Deja en blanco los límites de fecha que vengan vacíos. Ejecuta con el mismo JWT y verifica `200`, el tipo `application/pdf` y el archivo descargable. Con un historial vacío para los filtros, comprueba `409`.
+
+«Descarga mi historial completo» entrega un descriptor sin límites de fecha.
+«Solicito la descarga» con el mismo `conversationId` reconstruye el descriptor
+desde sus filtros validados sin otra ronda con Groq. El siguiente
+`resultados[0]` corresponde al historial completo.
+
+```json
+{
+  "tipo": "prepararDescargaHistorialPdf",
+  "datos": {
+    "nombreArchivo": "historial-viajes.pdf",
+    "urlDescarga": "/api/historial/pdf?tipo=todos",
+    "desde": null,
+    "hasta": null,
+    "tipo": "todos",
+    "mensaje": "Preparé la solicitud para descargar tu historial de viajes. El PDF se generará cuando solicites la descarga autenticada."
+  }
+}
+```
+
+`GET /api/historial/pdf` admite `tipo=todos|conductor|pasajero` y fechas
+ISO `desde` y `hasta` opcionales e inclusivas. Requiere el mismo
+`Authorization: Bearer ...`. La respuesta exitosa entrega `application/pdf`
+y `Content-Disposition: attachment; filename="historial-viajes.pdf"`.
+El servidor devuelve `400` ante fechas o tipo inválidos, `403` ante
+autenticación ausente o inválida y `409` si el historial filtrado está vacío.
+
+### Integración pendiente en Angular
+
+- En `src/app/pages/asistente/asistente.ts` y `asistente.html`, mostrar una
+  tarjeta para `prepararDescargaHistorialPdf`. El botón debe llamar a
+  `src/app/core/services/agente.service.ts` para descargar mediante el
+  cliente HTTP con el interceptor JWT, pedir `responseType: 'blob'`
+  y guardar el Blob con el nombre del descriptor. Al terminar, revocar la
+  URL temporal del Blob. El endpoint permanece autenticado.
+- `leerPaginacion()` toma la primera página de `resultados`, mientras que
+  la interfaz usa las listas agregadas de la respuesta. Si la primera
+  consulta está vacía y la segunda tiene una solicitud aceptada, sus
+  páginas son correctas por separado y aparece «0 de 0» junto a una tarjeta.
+  Asocia cada indicador con los `datos.items` de su mismo resultado.
+- En `src/app/pages/pasajero/viajes/detalle-viaje/detalle-viaje.ts`,
+  `cancelTrip()` abre el diálogo que `cancelar-viaje-dialog.ts` confirma
+  con `CoordinacionService.cambiarViaje(viaje.id, 'cancelar')`. Esa ruta
+  ahora requiere conductor. Para el pasajero aceptado, reutilizar
+  `cancelRequest()`, `CancelarSolicitudDialog` y
+  `SolicitudesPasajeroService.cancelar(solicitud.id)`, que envía
+  `PUT /api/solicitudes/{id}/cancelar` con el ID de la solicitud.
+  Ampliar `canCancel` a solicitudes pendientes y aceptadas de un viaje
+  futuro programado. Mostrar el retiro y la liberación del cupo en el
+  diálogo. Volver a
+  consultar la disponibilidad del viaje y actualizar las listas de
+  solicitudes y viajes después de confirmar.
+
+### Cancelación y búsqueda
+
+`cancelarSolicitud` retira una solicitud propia `PENDIENTE` o `ACEPTADA`
+de un viaje futuro y programado. Al confirmar una aceptada se libera solo
+su cupo, se conserva el acuerdo en estado `RECHAZADO` y se avisa al
+conductor. El retiro individual no tiene una regla de penalidad verificada.
+
+`cancelarViaje` corresponde al conductor propietario. La propuesta
+describe todas las solicitudes afectadas y los avisos. US18 mantiene la
+penalidad global del conductor según la anticipación. Con más de 24 horas
+no hay penalidad, de 4 a 24 horas es leve y con menos de 4 horas es grave.
+Un UUID histórico de cancelación global preparado para un pasajero ya
+carece de autorización.
+
+La búsqueda normal comparte con el buscador REST los filtros de disponibilidad,
+capacidad y vigencia, el orden y el cómputo de páginas. US30 añade fecha exacta
+y rangos. Java contrasta los filtros con la petición y va a la página
+siguiente con los filtros verificados de la búsqueda inmediatamente anterior.
+Cada resultado paginado conserva sus propios `items`, `total` y `hayMas`.
 
 Pruebas automáticas sin Groq ni Supabase: `mvnw.cmd clean test`, `mvnw.cmd verify`. PostgreSQL temporal: `powershell -File scripts/test-agent-postgres.ps1` (requiere binarios PostgreSQL; acepta `-PostgresBin`). El script crea una base nueva limitada a loopback, fuerza la configuración de pruebas, ejecuta `-Ppostgres-it test`, detiene el clúster y conserva sus archivos temporales para inspección. Nunca ejecutar `flyway clean`.

@@ -11,6 +11,7 @@ import com.uniride.entities.Usuario;
 import com.uniride.entities.Viaje;
 import com.uniride.enums.EstadoSolicitud;
 import com.uniride.enums.EstadoViaje;
+import com.uniride.enums.Rol;
 import com.uniride.exceptions.BusinessException;
 import com.uniride.exceptions.NoPermitidoException;
 import com.uniride.mappers.ViajeMapper;
@@ -40,8 +41,8 @@ class EstadosConcurrentesViaje113Test {
 
     @BeforeEach void preparar() {
         servicio = new ViajeService(viajes, rutas, solicitudes, penalidades, mapper, usuarios, notificaciones);
-        conductor = Usuario.builder().id(1L).nombre("Conductor").build();
-        pasajero = Usuario.builder().id(2L).nombre("Pasajero").build();
+        conductor = Usuario.builder().id(1L).nombre("Conductor").rolPrincipal(Rol.CONDUCTOR).build();
+        pasajero = Usuario.builder().id(2L).nombre("Pasajero").rolPrincipal(Rol.PASAJERO).build();
         Ruta ruta = Ruta.builder().id(3L).conductor(conductor).origen("Surco")
                 .destino("UPC").capacidadMaxima(1).build();
         LocalDateTime salida = LocalDateTime.now().plusDays(2);

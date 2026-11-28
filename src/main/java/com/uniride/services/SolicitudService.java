@@ -15,6 +15,8 @@ import com.uniride.entities.Solicitud;
 import com.uniride.entities.Usuario;
 import com.uniride.entities.Viaje;
 import com.uniride.enums.EstadoAcuerdo;
+import com.uniride.enums.Rol;
+import com.uniride.exceptions.NoPermitidoException;
 import com.uniride.enums.EstadoRuta;
 import com.uniride.enums.EstadoSolicitud;
 import com.uniride.enums.EstadoViaje;
@@ -53,6 +55,8 @@ public class SolicitudService {
     @org.springframework.beans.factory.annotation.Autowired
     private java.time.Clock clock = java.time.Clock.system(com.uniride.config.TiempoConfig.LIMA);
 
+    public static final List<EstadoSolicitud> ESTADOS_CANCELABLES =
+            List.of(EstadoSolicitud.PENDIENTE, EstadoSolicitud.ACEPTADA);
     private static final List<EstadoSolicitud> ESTADOS_BLOQUEANTES =
             List.of(EstadoSolicitud.PENDIENTE, EstadoSolicitud.ACEPTADA);
 
@@ -219,21 +223,58 @@ public class SolicitudService {
 
     @Transactional
     public SolicitudRespuesta cancelar(Long id) {
-        Usuario pasajero = usuarioService.usuarioActual();
+        return cancelar(id, null);
+    }
+
+    @Transactional
+    public SolicitudRespuesta cancelar(Long id, EstadoSolicitud estadoEsperado) {
+        Usuario pasajero = pasajeroParaCancelar();
         Long viajeId = solicitudRepository.buscarViajeIdParaCancelar(id, pasajero.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Solicitud no encontrada"));
-        viajeRepository.bloquearParaAceptar(viajeId)
+        Viaje viaje = viajeRepository.bloquearParaAceptar(viajeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"));
         Solicitud solicitud = solicitudRepository.findByIdAndPasajeroId(id, pasajero.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Solicitud no encontrada"));
-
-        if (solicitud.getEstado() == EstadoSolicitud.CANCELADA) {
-            notificacionService.notificarAccionYaRealizada(pasajero,
-                    "Solicitud ya cancelada",
-                    "La solicitud " + id + " ya estaba cancelada. No se registro otra cancelacion.");
+        validarCancelacion(solicitud, estadoEsperado);
+        boolean liberaCupo = solicitud.getEstado() == EstadoSolicitud.ACEPTADA;
+        if (liberaCupo) {
+            viaje.setPasajeros(viaje.getPasajeros() - 1);
+            acuerdoCompensacionRepository.findBySolicitudId(id)
+                    .ifPresent(acuerdo -> acuerdo.setEstado(EstadoAcuerdo.RECHAZADO));
         }
-        if (solicitud.getEstado() != EstadoSolicitud.PENDIENTE) {
-            throw new BusinessException(mensajeEstadoActual(solicitud));
+        solicitud.setEstado(EstadoSolicitud.CANCELADA);
+        Solicitud cancelada = solicitudRepository.save(solicitud);
+
+        notificacionService.notificar(viaje.getRuta().getConductor(), TipoNotificacion.EXITO, "Solicitud cancelada",
+                pasajero.getNombre() + (liberaCupo ? " canceló su participación en tu viaje del " : " canceló su solicitud a tu viaje del ")
+                        + viaje.getDia() + " " + viaje.getFecha() + "."
+                        + (liberaCupo ? " Se liberó un cupo y el viaje continúa programado." : ""));
+
+        return solicitudMapper.toSolicitudRespuesta(cancelada);
+    }
+
+    @Transactional(readOnly = true)
+    public void validarCancelacion(Long id, EstadoSolicitud estadoEsperado) {
+        Usuario pasajero = pasajeroParaCancelar();
+        validarCancelacion(solicitudRepository.findByIdAndPasajeroId(id, pasajero.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Solicitud no encontrada")), estadoEsperado);
+    }
+
+    private Usuario pasajeroParaCancelar() {
+        Usuario pasajero = usuarioService.usuarioActual();
+        if (pasajero.getRolPrincipal() != Rol.PASAJERO)
+            throw new NoPermitidoException("Solo un pasajero puede cancelar sus solicitudes");
+        return pasajero;
+    }
+
+    private void validarCancelacion(Solicitud solicitud, EstadoSolicitud estadoEsperado) {
+        EstadoSolicitud estado = solicitud.getEstado();
+        if (!ESTADOS_CANCELABLES.contains(estado)) {
+            throw new BusinessException(estado == EstadoSolicitud.CANCELADA
+                    ? "Tu solicitud ya fue cancelada" : "La solicitud ya no se puede cancelar. Estado actual: " + estado);
+        }
+        if (estadoEsperado != null && estadoEsperado != estado) {
+            throw new BusinessException("Cambió el estado de la solicitud. Solicita una nueva propuesta de cancelación.");
         }
         if (solicitud.getViaje().getEstado() != EstadoViaje.PROGRAMADO) {
             throw new BusinessException(
@@ -241,16 +282,9 @@ public class SolicitudService {
                             + solicitud.getViaje().getEstado());
         }
         validarSalidaFutura(solicitud.getViaje());
-
-        solicitud.setEstado(EstadoSolicitud.CANCELADA);
-        Solicitud cancelada = solicitudRepository.save(solicitud);
-
-        notificacionService.notificar(solicitud.getViaje().getRuta().getConductor(),
-                TipoNotificacion.EXITO, "Solicitud cancelada",
-                pasajero.getNombre() + " canceló su solicitud a tu viaje del "
-                        + solicitud.getViaje().getDia() + " " + solicitud.getViaje().getFecha() + ".");
-
-        return solicitudMapper.toSolicitudRespuesta(cancelada);
+        if (estado == EstadoSolicitud.ACEPTADA && solicitud.getViaje().getPasajeros() <= 0) {
+            throw new BusinessException("La solicitud está aceptada pero el viaje no registra cupos ocupados.");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -483,15 +517,6 @@ public class SolicitudService {
             return null;
         }
         return motivo.trim();
-    }
-
-    private String mensajeEstadoActual(Solicitud solicitud) {
-        return switch (solicitud.getEstado()) {
-            case CANCELADA -> "Tu solicitud ya fue cancelada";
-            case ACEPTADA -> "Tu solicitud está ACEPTADA; solo las solicitudes pendientes pueden cancelarse";
-            case RECHAZADA -> "Tu solicitud fue RECHAZADA; solo las solicitudes pendientes pueden cancelarse";
-            case PENDIENTE -> "";
-        };
     }
 
     private String advertenciaPreferencia(Usuario pasajero, Usuario conductor, SolicitudRequest request) {

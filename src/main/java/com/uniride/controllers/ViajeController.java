@@ -100,7 +100,7 @@ public class ViajeController {
         return ResponseEntity.ok(viajeService.completar(id));
     }
 
-    @PreAuthorize("hasAnyRole('CONDUCTOR', 'PASAJERO')")
+    @PreAuthorize("hasRole('CONDUCTOR')")
     @PutMapping("/viajes/{id}/cancelar")
     public ResponseEntity<ViajeRespuesta> cancelarViaje(@PathVariable Long id) {
         return ResponseEntity.ok(viajeService.cancelar(id));

@@ -1,11 +1,17 @@
 package com.uniride.agent;
 
+import com.uniride.agent.conversation.CoordinacionConductorIntent;
+import com.uniride.agent.voice.TextoHablado;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import com.uniride.agent.confirmation.ConfirmationService;
+import com.uniride.agent.confirmation.ConfirmationRepository;
+import com.uniride.agent.confirmation.PendingConfirmation;
 import com.uniride.agent.confirmation.EstadoConfirmacion;
 import com.uniride.agent.confirmation.TipoOperacion;
 import com.uniride.agent.dto.ChatRequest;
@@ -56,6 +62,9 @@ class CoordinacionConductorIntegrationTest {
     static final Instant INICIO = Instant.parse("2026-11-25T13:00:00Z");
     @Autowired AgentService agente;
     @Autowired ConfirmationService confirmaciones;
+    @Autowired ConfirmationRepository propuestas;
+    @Autowired com.uniride.services.SolicitudService gestionSolicitudes;
+    @Autowired com.uniride.repositories.AcuerdoCompensacionRepository acuerdos;
     @Autowired UsuarioRepository usuarios;
     @Autowired RutaRepository rutas;
     @Autowired ViajeRepository viajes;
@@ -226,6 +235,190 @@ class CoordinacionConductorIntegrationTest {
         assertThat(avisos.estadoAvisosCancelacion(viaje.getId(), luis.getId())).isEmpty();
     }
 
+    @Test void endpointImpideQueUnPasajeroAceptadoCanceleTodoElViaje() throws Exception {
+        var viaje = viaje(conductor, "HAMP House", 40, EstadoViaje.PROGRAMADO, true);
+        var aceptada = solicitud(viaje, ana);
+        aceptada.setEstado(EstadoSolicitud.ACEPTADA);
+        solicitudes.save(aceptada);
+
+        cancelarPorHttp(ana, "/api/viajes/" + viaje.getId() + "/cancelar").andExpect(status().isForbidden());
+        cancelarPorHttp(luis, "/api/viajes/" + viaje.getId() + "/cancelar").andExpect(status().isForbidden());
+        cancelarPorHttp(null, "/api/viajes/" + viaje.getId() + "/cancelar").andExpect(status().isForbidden());
+        cancelarPorHttp(usuario("Otro", Rol.CONDUCTOR), "/api/viajes/" + viaje.getId() + "/cancelar")
+                .andExpect(status().isForbidden());
+        cancelarPorHttp(luis, "/api/solicitudes/" + aceptada.getId() + "/cancelar").andExpect(status().isNotFound());
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+    }
+
+    @Test void endpointPermiteRetirarSoloLaParticipacionAceptada() throws Exception {
+        var viaje = viaje(conductor, "HAMP House", 20, EstadoViaje.PROGRAMADO, true);
+        var deAna = solicitud(viaje, ana);
+        var deLuis = solicitud(viaje, luis);
+        gestionSolicitudes.aceptar(deAna.getId());
+        gestionSolicitudes.aceptar(deLuis.getId());
+
+        cancelarPorHttp(ana, "/api/solicitudes/" + deAna.getId() + "/cancelar").andExpect(status().isOk());
+        assertThat(estado(deAna)).isEqualTo(EstadoSolicitud.CANCELADA);
+        assertThat(estado(deLuis)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        var vigente = viajes.findById(viaje.getId()).orElseThrow();
+        assertThat(vigente.getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+        assertThat(vigente.getPasajeros()).isEqualTo(1);
+        assertThat(vigente.getCanceladoPor()).isNull();
+        assertThat(vigente.getFechaCancelacion()).isNull();
+        assertThat(solicitudes.findById(deAna.getId()).orElseThrow().isAfectadaPorCancelacionViaje()).isFalse();
+        assertThat(acuerdos.findBySolicitudId(deAna.getId()).orElseThrow().getEstado())
+                .isEqualTo(com.uniride.enums.EstadoAcuerdo.RECHAZADO);
+        assertThat(acuerdos.findBySolicitudId(deLuis.getId()).orElseThrow().getEstado())
+                .isEqualTo(com.uniride.enums.EstadoAcuerdo.BORRADOR);
+        assertThat(penalidades.existsByViajeId(viaje.getId())).isFalse();
+        assertThat(notificaciones.findByUsuarioIdOrderByFechaEnvioDesc(conductor.getId()))
+                .anySatisfy(n -> assertThat(n.getMensaje()).contains("Se liberó un cupo", "continúa programado"));
+        cancelarPorHttp(ana, "/api/solicitudes/" + deAna.getId() + "/cancelar").andExpect(status().isConflict());
+        assertThat(notificaciones.findByUsuarioIdOrderByFechaEnvioDesc(conductor.getId())).hasSize(1);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions cancelarPorHttp(Usuario actor, String url) throws Exception {
+        var request = put(url).contextPath("/api");
+        if (actor != null) request.header("Authorization", "Bearer " + jwt.generarToken(actor.getCorreoInstitucional()));
+        return MockMvcBuilders.webAppContextSetup(web).addFilters(seguridad).build().perform(request);
+    }
+
+    @Test void pasajeroAceptadoConfirmaSoloSuRetiroYLiberaUnCupo() {
+        var viaje = viaje(conductor, "HAMP House", 20, EstadoViaje.PROGRAMADO, true);
+        var aceptada = solicitud(viaje, ana);
+        var pendiente = solicitud(viaje, luis);
+        gestionSolicitudes.aceptar(aceptada.getId());
+        autenticar(ana);
+
+        var retiro = pedir("Cancela mi solicitud aceptada al viaje con origen HAMP House");
+        assertThat(retiro.operacion().confirmacion().tipo()).isEqualTo(TipoOperacion.CANCELAR_SOLICITUD);
+        assertThat(retiro.operacion().confirmacion().resumen())
+                .contains("HAMP House", "Se liberará tu cupo", "seguirá programado");
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(estado(pendiente)).isEqualTo(EstadoSolicitud.PENDIENTE);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+
+        assertThat(agente.chat("sí", retiro.conversationId()).message()).contains("liberé tu cupo");
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.CANCELADA);
+        assertThat(estado(pendiente)).isEqualTo(EstadoSolicitud.PENDIENTE);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getPasajeros()).isZero();
+        assertThat(penalidades.existsByViajeId(viaje.getId())).isFalse();
+        assertThat(notificaciones.findByUsuarioIdOrderByFechaEnvioDesc(conductor.getId())).isNotEmpty();
+        assertThat(agente.chat("sí", retiro.conversationId()).message()).contains("ya");
+    }
+
+    @Test void pasajeroPendienteNoPuedePrepararLaCancelacionDeTodoElViaje() {
+        var viaje = viaje(conductor, "HAMP House", 40, EstadoViaje.PROGRAMADO, true);
+        solicitud(viaje, ana);
+        autenticar(ana);
+
+        var respuesta = pedir("Cancela el viaje completo");
+        assertThat(respuesta.operacion()).isNull();
+        assertThat(respuesta.message()).contains("Solo el conductor propietario");
+        assertThatThrownBy(() -> confirmaciones.prepararGestionViaje(
+                com.uniride.agent.confirmation.TipoOperacion.CANCELAR_VIAJE, viaje.getId()))
+                .isInstanceOf(com.uniride.exceptions.NoPermitidoException.class);
+    }
+
+    @Test void protegeConfirmacionGlobalAntiguaAunqueElPasajeroEsteAceptado() throws Exception {
+        var viaje = viaje(conductor, "HAMP House", 40, EstadoViaje.PROGRAMADO, true);
+        var aceptada = gestionSolicitudes.aceptar(solicitud(viaje, ana).getId());
+        var anterior = new PendingConfirmation();
+        anterior.setId(UUID.randomUUID());
+        anterior.setUsuario(ana);
+        anterior.setTipo(TipoOperacion.CANCELAR_VIAJE);
+        anterior.setEstado(EstadoConfirmacion.PENDIENTE);
+        anterior.setRecursoId(viaje.getId());
+        anterior.setParametros("{}");
+        anterior.setSnapshot("{}");
+        anterior.setResumen("Cancelación global antigua");
+        anterior.setCreada(reloj.instant());
+        anterior.setExpira(reloj.instant().plusSeconds(600));
+        propuestas.save(anterior);
+        autenticar(ana);
+
+        var solicitudGlobal = pedir("Cancela el viaje completo para todos");
+        assertThat(solicitudGlobal.operacion()).isNull();
+        assertThatThrownBy(() -> confirmaciones.confirmar(anterior.getId())).isInstanceOf(NoPermitidoException.class);
+        MockMvcBuilders.webAppContextSetup(web).addFilters(seguridad).build()
+                .perform(post("/api/agent/confirmaciones/" + anterior.getId() + "/confirmar").contextPath("/api")
+                        .header("Authorization", "Bearer " + jwt.generarToken(ana.getCorreoInstitucional())))
+                .andExpect(status().isForbidden());
+        assertThat(solicitudes.findById(aceptada.id()).orElseThrow().getEstado()).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
+        assertThat(propuestas.findById(anterior.getId()).orElseThrow().getEstado()).isEqualTo(EstadoConfirmacion.PENDIENTE);
+    }
+
+    @Test void exigeOtraPropuestaSiLaSolicitudFueAceptadaDespuesDePrepararElRetiro() {
+        var viaje = viaje(conductor, "Surco", 50, EstadoViaje.PROGRAMADO, true);
+        var solicitud = solicitud(viaje, ana);
+        autenticar(ana);
+        var retiro = pedir("Cancela mi solicitud pendiente");
+        autenticar(conductor);
+        gestionSolicitudes.aceptar(solicitud.getId());
+        autenticar(ana);
+
+        assertThat(agente.chat("sí", retiro.conversationId()).message()).contains("Cambió el estado");
+        assertThat(estado(solicitud)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getPasajeros()).isEqualTo(1);
+    }
+
+    @Test void retirarUnaPendientePorHttpNoLiberaElCupoDeOtroPasajero() throws Exception {
+        var viaje = viaje(conductor, "Surco", 40, EstadoViaje.PROGRAMADO, true);
+        var deAna = solicitud(viaje, ana);
+        var deLuis = solicitud(viaje, luis);
+        gestionSolicitudes.aceptar(deLuis.getId());
+
+        cancelarPorHttp(ana, "/api/solicitudes/" + deAna.getId() + "/cancelar").andExpect(status().isOk());
+
+        assertThat(estado(deAna)).isEqualTo(EstadoSolicitud.CANCELADA);
+        assertThat(estado(deLuis)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getPasajeros()).isEqualTo(1);
+        assertThat(acuerdos.findBySolicitudId(deAna.getId())).isEmpty();
+    }
+
+    @Test void opcionesDistinguenLosEstadosYSiguenDisponiblesParaVoz() {
+        var a = viaje(conductor, "Surco", 40, EstadoViaje.PROGRAMADO, true);
+        var b = viaje(conductor, "San Borja", 50, EstadoViaje.PROGRAMADO, true);
+        var pendiente = solicitud(a, ana);
+        var aceptada = solicitud(b, ana);
+        gestionSolicitudes.aceptar(aceptada.getId());
+        autenticar(ana);
+
+        var selector = pedir("Ya no podré viajar");
+        assertThat(selector.aclaracion().campos().getFirst().opciones()).extracting(o -> o.etiqueta())
+                .anySatisfy(texto -> assertThat(texto).contains("Surco", "PENDIENTE"))
+                .anySatisfy(texto -> assertThat(texto).contains("San Borja", "ACEPTADA"));
+        var retiro = agente.chatVoz("la aceptada de San Borja", selector.conversationId());
+        assertThat(retiro.operacion().confirmacion().tipo()).isEqualTo(TipoOperacion.CANCELAR_SOLICITUD);
+        assertThat(agente.chat("no", retiro.conversationId()).resolucionConfirmacion()).isNotNull();
+        assertThat(estado(pendiente)).isEqualTo(EstadoSolicitud.PENDIENTE);
+        assertThat(estado(aceptada)).isEqualTo(EstadoSolicitud.ACEPTADA);
+        assertThat(viajes.findById(b.getId()).orElseThrow().getPasajeros()).isEqualTo(1);
+    }
+
+    @Test void reprogramarLaProximaSalidaConservaLaFechaYAplicaElCambioSoloAlConfirmar() {
+        viaje(conductor, "Pasada", -4, EstadoViaje.PROGRAMADO, false);
+        var proxima = viaje(conductor, "Surco", 40, EstadoViaje.PROGRAMADO, false);
+        var posterior = viaje(conductor, "Chorrillos", 50, EstadoViaje.PROGRAMADO, false);
+        viaje(usuario("Otro conductor", Rol.CONDUCTOR), "Ajena", 30, EstadoViaje.PROGRAMADO, false);
+
+        var aclaracion = pedir("Cambia la hora de mi próximo viaje");
+        assertThat(aclaracion.aclaracion().campos()).extracting(campo -> campo.id()).containsExactly("nuevaHora");
+        var ambigua = agente.chat("a las 3", aclaracion.conversationId());
+        assertThat(ambigua.aclaracion().campos()).extracting(campo -> campo.id()).containsExactly("nuevaHora");
+        var propuesta = agente.chatVoz("11 a. m.", aclaracion.conversationId());
+        assertThat(propuesta.operacion().confirmacion().resumen()).contains("Surco");
+        assertThat(viajes.findById(proxima.getId()).orElseThrow().getHora()).isEqualTo(proxima.getHora());
+
+        agente.chat("sí", propuesta.conversationId());
+        var actualizada = viajes.findById(proxima.getId()).orElseThrow();
+        assertThat(actualizada.getFecha()).isEqualTo(proxima.getFecha());
+        assertThat(actualizada.getHora()).isEqualTo(java.time.LocalTime.of(11, 0));
+        assertThat(viajes.findById(posterior.getId()).orElseThrow().getHora()).isEqualTo(posterior.getHora());
+    }
+
     @Test void exigeNuevaConfirmacionSiCambiaLaPenalidadAntesDeLaCancelacion() {
         var viaje = viaje(conductor, "San Borja", 24, EstadoViaje.PROGRAMADO, true);
         viaje.setHora(viaje.getHora().plusMinutes(4));
@@ -256,7 +449,9 @@ class CoordinacionConductorIntegrationTest {
         assertThatThrownBy(() -> confirmaciones.confirmar(propuesta.operacion().confirmacion().id()))
                 .isInstanceOf(ResourceNotFoundException.class);
         autenticar(ana);
-        assertThatThrownBy(() -> pedir("Cancela el viaje #" + viaje.getId())).isInstanceOf(NoPermitidoException.class);
+        var cancelacionSinAceptacion = pedir("Cancela el viaje completo #" + viaje.getId());
+        assertThat(cancelacionSinAceptacion.operacion()).isNull();
+        assertThat(viajes.findById(viaje.getId()).orElseThrow().getEstado()).isEqualTo(EstadoViaje.PROGRAMADO);
 
         autenticar(conductor);
         var historico = viaje(conductor, "Centro", -72, EstadoViaje.CANCELADO, true);

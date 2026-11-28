@@ -1,11 +1,16 @@
 package com.uniride.agent.tools;
 
+import com.uniride.agent.tools.conductor.ViajeConductorTools;
+import com.uniride.agent.tools.pasajero.ViajePasajeroTools;
+import com.uniride.services.NotificacionService;
+
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-import com.uniride.agent.AgentQueryService;
+import com.uniride.agent.support.AgentQueryService;
 import com.uniride.agent.confirmation.ConfirmationService;
+import com.uniride.agent.conversation.IntencionAclarable;
 import com.uniride.agent.dto.*;
 import com.uniride.config.TiempoConfig;
 import com.uniride.dto.requests.*;
@@ -20,6 +25,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.*;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 
@@ -28,7 +34,8 @@ class ViajeAgentToolsTest {
     @Mock AgentQueryService consultas;
     @Mock ConfirmationService confirmaciones;
     @Mock UsuarioService usuarioService;
-    private ViajeAgentTools tools;
+    private ViajeConductorTools tools;
+    private ViajePasajeroTools viajesPasajero;
     private Usuario pasajero;
     private Usuario conductor;
 
@@ -36,8 +43,9 @@ class ViajeAgentToolsTest {
     void preparar() {
         pasajero = Usuario.builder().id(1L).rolPrincipal(Rol.PASAJERO).build();
         conductor = Usuario.builder().id(2L).rolPrincipal(Rol.CONDUCTOR).build();
-        tools = new ViajeAgentTools(consultas, confirmaciones, usuarioService,
-                Clock.fixed(Instant.parse("2026-11-23T15:00:00Z"), TiempoConfig.LIMA));
+        tools = new ViajeConductorTools(consultas, confirmaciones, usuarioService,
+                Clock.fixed(Instant.parse("2026-11-23T15:00:00Z"), TiempoConfig.LIMA), mock(NotificacionService.class));
+        viajesPasajero = new ViajePasajeroTools(consultas, confirmaciones, usuarioService);
     }
 
     @Test
@@ -46,7 +54,7 @@ class ViajeAgentToolsTest {
                 LocalTime.of(7, 0), "Parque", "Ana", 4, EstadoViaje.PROGRAMADO, null);
         when(consultas.buscar(null, null, "miércoles", null, null, null))
                 .thenReturn(new PaginaAgente<>(List.of(trip), 0, 10, 1, false));
-        assertThat(tools.buscarViajes(null, null, "miércoles", null)).containsExactly(trip);
+        assertThat(viajesPasajero.buscarViajes(null, null, "miércoles", null)).containsExactly(trip);
         verifyNoInteractions(confirmaciones);
     }
 
@@ -58,7 +66,7 @@ class ViajeAgentToolsTest {
         when(consultas.buscar(null, "UPC", null, manana, null, null, null, "temprano", 0))
                 .thenReturn(new PaginaAgente<>(List.of(trip), 0, 10, 1, false));
 
-        var resultado = tools.buscarViajes(null, "UPC", null, manana, null, null, null, "temprano", 0);
+        var resultado = viajesPasajero.buscarViajes(null, "UPC", null, manana, null, null, null, "temprano", 0);
         assertThat(resultado.items()).containsExactly(trip);
         verify(consultas).buscar(null, "UPC", null, manana, null, null, null, "temprano", 0);
         verifyNoInteractions(confirmaciones);
@@ -67,7 +75,7 @@ class ViajeAgentToolsTest {
     @Test
     void solicitarUnirseRechazaAlConductorSinConsultarViajes() {
         when(usuarioService.usuarioActual()).thenReturn(conductor);
-        assertThat(tools.solicitarUnirse(null, null, null, null, null, TipoCompensacion.FAVOR).estado())
+        assertThat(viajesPasajero.solicitarUnirse(null, null, null, null, null, TipoCompensacion.FAVOR).estado())
                 .isEqualTo(EstadoOperacion.ERROR);
         verifyNoInteractions(consultas, confirmaciones);
     }
@@ -75,7 +83,7 @@ class ViajeAgentToolsTest {
     @Test
     void solicitarUnirseExigePreferenciaDeCompensacion() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
-        var resultado = tools.solicitarUnirse("Surco", "UPC", null, null, null, null);
+        var resultado = viajesPasajero.solicitarUnirse("Surco", "UPC", null, null, null, null);
 
         assertThat(resultado.estado()).isEqualTo(EstadoOperacion.DATOS_FALTANTES);
         assertThat(resultado.aclaracion().campos()).singleElement().satisfies(campo -> {
@@ -91,7 +99,7 @@ class ViajeAgentToolsTest {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
         when(consultas.identificarViajes(null, null, null, null, null))
                 .thenReturn(new PageImpl<>(List.of(viaje(7L), viaje(8L)), PageRequest.of(0, 2), 125));
-        assertThat(tools.solicitarUnirse(null, null, null, null, null, TipoCompensacion.DINERO).estado())
+        assertThat(viajesPasajero.solicitarUnirse(null, null, null, null, null, TipoCompensacion.DINERO).estado())
                 .isEqualTo(EstadoOperacion.AMBIGUO);
         verifyNoInteractions(confirmaciones);
     }
@@ -106,7 +114,7 @@ class ViajeAgentToolsTest {
         var pendiente = new OperacionResumen(EstadoOperacion.CONFIRMACION_REQUERIDA, null, "Confirma el cupo.");
         when(confirmaciones.prepararSolicitud(eq(7L), any())).thenReturn(pendiente);
 
-        assertThat(tools.solicitarUnirse("Surco", "UPC", "Lunes", fecha, hora, TipoCompensacion.GASOLINA))
+        assertThat(viajesPasajero.solicitarUnirse("Surco", "UPC", "Lunes", fecha, hora, TipoCompensacion.GASOLINA))
                 .isSameAs(pendiente);
         var captor = ArgumentCaptor.forClass(SolicitudRequest.class);
         verify(confirmaciones).prepararSolicitud(eq(7L), captor.capture());
@@ -184,12 +192,15 @@ class ViajeAgentToolsTest {
     @Test
     void reprogramarViajeExigeLaNuevaSalida() {
         when(usuarioService.usuarioActual()).thenReturn(conductor);
+        when(consultas.identificarViajesConductor("Surco", null, null, null, null))
+                .thenReturn(new PageImpl<>(List.of(resumen(7L))));
         var faltaNuevaHora = tools.reprogramarViaje("Surco", null, null, null, null,
                 LocalDate.of(2026, 12, 1), null);
 
         assertThat(faltaNuevaHora.estado()).isEqualTo(EstadoOperacion.DATOS_FALTANTES);
         assertThat(faltaNuevaHora.aclaracion().campos()).extracting(CampoAclaracion::id).containsExactly("nuevaHora");
-        verifyNoInteractions(consultas, confirmaciones);
+        verify(consultas).identificarViajesConductor("Surco", null, null, null, null);
+        verifyNoInteractions(confirmaciones);
     }
 
     @Test
@@ -235,27 +246,31 @@ class ViajeAgentToolsTest {
     @Test
     void cancelarSolicitudNoPreparaSiHayVariasYSoloSePidioUna() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
-        when(consultas.candidatasCancelacion(null, null, null, null, null))
+        when(consultas.candidatasCancelacion(null, null, null, null, null, null, null))
                 .thenReturn(List.of(solicitud(1L), solicitud(2L)));
-        assertThat(tools.cancelarSolicitud(null, null, null, null, null, false).estado())
+        assertThat(viajesPasajero.cancelarSolicitud(null, null, null, null, null, false).estado())
                 .isEqualTo(EstadoOperacion.AMBIGUO);
         verifyNoInteractions(confirmaciones);
     }
 
     @Test
-    void cancelarSolicitudOfreceSoloLasHorasAutorizadasParaDistinguir() {
+    void cancelarSolicitudOfreceOpcionesQueDistinguenHoraYEstado() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
         var solicitud = new SolicitudResumen(2L, 102L, "Surco", "UPC", "Lunes", LocalDate.of(2026, 12, 1),
-                LocalTime.of(9, 0), EstadoSolicitud.PENDIENTE);
-        when(consultas.candidatasCancelacion(null, null, null, null, null))
+                LocalTime.of(9, 0), EstadoSolicitud.ACEPTADA);
+        when(consultas.candidatasCancelacion(null, null, null, null, null, null, null))
                 .thenReturn(List.of(solicitud(1L), solicitud));
-
-        var resultado = tools.cancelarSolicitud(null, null, null, null, null, false);
+        var borrador = IntencionAclarable.retiroPasajero("Cancela mi solicitud", Clock.system(TiempoConfig.LIMA));
+        var contexto = new ToolContext(java.util.Map.of(
+                IntencionAclarable.CONTEXTO_CONTINUACION,
+                new IntencionAclarable.Continuacion(borrador, ignorado -> { })));
+        var resultado = viajesPasajero.cancelarSolicitud(null, null, null, null, null, false, contexto);
 
         assertThat(resultado.estado()).isEqualTo(EstadoOperacion.AMBIGUO);
         assertThat(resultado.aclaracion().campos()).singleElement().satisfies(campo -> {
-            assertThat(campo.id()).isEqualTo("hora");
-            assertThat(campo.opciones()).extracting(OpcionAclaracion::valor).containsExactly("07:00", "09:00");
+            assertThat(campo.id()).isEqualTo("solicitud");
+            assertThat(campo.opciones().getFirst().etiqueta()).contains("07:00", "PENDIENTE");
+            assertThat(campo.opciones().getLast().etiqueta()).contains("09:00", "ACEPTADA");
         });
         verifyNoInteractions(confirmaciones);
     }
@@ -264,17 +279,17 @@ class ViajeAgentToolsTest {
     void cancelarSolicitudPreparaTodasLasPendientesCuandoSePide() {
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
         var candidatas = List.of(solicitud(1L), solicitud(2L));
-        when(consultas.candidatasCancelacion(null, null, null, null, null)).thenReturn(candidatas);
+        when(consultas.candidatasCancelacion(null, null, null, null, null, EstadoSolicitud.PENDIENTE, null)).thenReturn(candidatas);
         var pendiente = new OperacionResumen(EstadoOperacion.CONFIRMACION_REQUERIDA, null, "Confirma la cancelación.");
         when(confirmaciones.prepararCancelacionSolicitudes(candidatas)).thenReturn(pendiente);
 
-        assertThat(tools.cancelarSolicitud(null, null, null, null, null, true)).isSameAs(pendiente);
+        assertThat(viajesPasajero.cancelarSolicitud(null, null, null, null, null, true)).isSameAs(pendiente);
     }
 
     @Test
     void cancelarSolicitudRechazaAlConductor() {
         when(usuarioService.usuarioActual()).thenReturn(conductor);
-        assertThat(tools.cancelarSolicitud(null, null, null, null, null, true).estado())
+        assertThat(viajesPasajero.cancelarSolicitud(null, null, null, null, null, true).estado())
                 .isEqualTo(EstadoOperacion.ERROR);
         verifyNoInteractions(consultas, confirmaciones);
     }
