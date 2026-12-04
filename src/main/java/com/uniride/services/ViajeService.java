@@ -15,6 +15,7 @@ import com.uniride.enums.TipoPenalidad;
 import com.uniride.exceptions.BusinessException;
 import com.uniride.exceptions.CamposInvalidosException;
 import com.uniride.exceptions.NoPermitidoException;
+import com.uniride.enums.Rol;
 import com.uniride.exceptions.ResourceNotFoundException;
 import com.uniride.mappers.ViajeMapper;
 import com.uniride.repositories.PenalidadRepository;
@@ -69,11 +70,7 @@ public class ViajeService {
     public ViajeRespuesta crear(Long rutaId, ViajeRequest request) {
         Usuario conductor = usuarioService.usuarioActual();
         Ruta ruta = buscarRutaPropia(rutaId, conductor);
-        if (ruta.getEstado() == EstadoRuta.ELIMINADA) {
-            throw new BusinessException("No se pueden crear viajes en una ruta eliminada");
-        }
-
-        validarNuevaSalida(request);
+        validarCreacion(ruta, request);
 
         Viaje viaje = viajeMapper.toViaje(request);
         viaje.setRuta(ruta);
@@ -89,6 +86,24 @@ public class ViajeService {
         return viajeMapper.toViajeRespuesta(guardado);
     }
 
+    /** Read-only preparation; deliberately avoids the locking and state synchronization APIs. */
+    @Transactional(readOnly = true)
+    public Ruta validarCreacion(Long rutaId, ViajeRequest request) {
+        Usuario conductor = usuarioService.usuarioActual();
+        Ruta ruta = rutaRepository.findById(rutaId)
+                .filter(r -> r.getConductor().getId().equals(conductor.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Ruta no encontrada"));
+        validarCreacion(ruta, request);
+        return ruta;
+    }
+
+    private void validarCreacion(Ruta ruta, ViajeRequest request) {
+        if (ruta.getEstado() == EstadoRuta.ELIMINADA) {
+            throw new BusinessException("No se pueden crear viajes en una ruta eliminada");
+        }
+        validarNuevaSalida(request);
+    }
+
     /** US07: reprogramar fecha/hora de un viaje sin borrar solicitudes ni historial. */
     @Transactional
     public ViajeRespuesta actualizar(Long id, ViajeRequest request, boolean confirmarImpacto) {
@@ -96,26 +111,9 @@ public class ViajeService {
         Viaje viaje = viajeRepository.bloquearParaConductor(id, conductor.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"));
 
-        if (viaje.getRuta().getEstado() == EstadoRuta.ELIMINADA) {
-            throw new BusinessException("No se puede reprogramar un viaje de una ruta eliminada");
-        }
-        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
-            throw new BusinessException("Solo se pueden reprogramar viajes en estado PROGRAMADO");
-        }
-        if (request == null || request.fecha() == null || request.hora() == null) {
-            throw new CamposInvalidosException("La fecha y la hora son obligatorias");
-        }
-        LocalDateTime nuevaSalida = LocalDateTime.of(request.fecha(), request.hora());
-        LocalDateTime ahora = LocalDateTime.now(clock);
-        if (!nuevaSalida.isAfter(ahora)) {
-            throw new CamposInvalidosException("La nueva fecha y hora deben ser futuras");
-        }
-        if (viaje.getFecha().equals(request.fecha()) && viaje.getHora().equals(request.hora())) {
+        if (!validarReprogramacion(viaje, request)) {
             return viajeMapper.toViajeRespuesta(viaje, "El horario no cambió");
         }
-        // Un viaje confirmado deberá confirmarse nuevamente según US17.
-        // Nunca permitir dejarlo sin posibilidad de confirmar 12 h antes.
-        validarNuevaSalida(request);
 
         List<Solicitud> aceptadas = solicitudRepository.findByViajeIdAndEstadoIn(
                 id, List.of(EstadoSolicitud.ACEPTADA));
@@ -147,6 +145,31 @@ public class ViajeService {
                         + actualizado.getFecha() + " a las " + actualizado.getHora()
                         + ". Si estaba confirmado, debes confirmarlo nuevamente.");
         return viajeMapper.toViajeRespuesta(actualizado, "Horario del viaje actualizado");
+    }
+
+    /** El llamador obtiene el viaje propio antes de comprobar las reglas de reprogramación. */
+    public boolean validarReprogramacion(Viaje viaje, ViajeRequest request) {
+        if (viaje.getRuta().getEstado() == EstadoRuta.ELIMINADA) {
+            throw new BusinessException("No se puede reprogramar un viaje de una ruta eliminada");
+        }
+        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
+            throw new BusinessException("Solo se pueden reprogramar viajes en estado PROGRAMADO");
+        }
+        if (request == null || request.fecha() == null || request.hora() == null) {
+            throw new CamposInvalidosException("La fecha y la hora son obligatorias");
+        }
+        LocalDateTime nuevaSalida = LocalDateTime.of(request.fecha(), request.hora());
+        LocalDateTime ahora = LocalDateTime.now(clock);
+        if (!nuevaSalida.isAfter(ahora)) {
+            throw new CamposInvalidosException("La nueva fecha y hora deben ser futuras");
+        }
+        if (viaje.getFecha().equals(request.fecha()) && viaje.getHora().equals(request.hora())) {
+            return false;
+        }
+        // Un viaje confirmado deberá confirmarse nuevamente según US17.
+        // Nunca permitir dejarlo sin posibilidad de confirmar 12 h antes.
+        validarNuevaSalida(request);
+        return true;
     }
 
     @Transactional
@@ -198,6 +221,11 @@ public class ViajeService {
 
     @Transactional
     public ViajeRespuesta confirmar(Long id) {
+        return confirmar(id, false);
+    }
+
+    @Transactional
+    public ViajeRespuesta confirmar(Long id, boolean exigirPlazoVigente) {
         Usuario conductor = usuarioService.usuarioActual();
         Viaje viaje = viajeRepository.bloquearParaConductor(id, conductor.getId())
                 .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"));
@@ -209,20 +237,17 @@ public class ViajeService {
                             + " a las " + viaje.getHora() + " ya estaba confirmado previamente.");
             return viajeMapper.toViajeRespuesta(viaje, "El viaje ya estaba confirmado");
         }
-        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
-            throw new BusinessException(
-                    "El viaje no puede confirmarse; estado actual: " + viaje.getEstado());
-        }
-
-        Duration hastaSalida = Duration.between(LocalDateTime.now(clock), horaSalida(viaje));
-        if (hastaSalida.compareTo(PLAZO_CONFIRMACION) < 0) {
+        validarEstadoConfirmacion(viaje);
+        LocalDateTime ahora = LocalDateTime.now(clock);
+        if (!plazoConfirmacionVigente(viaje, ahora)) {
+            if (exigirPlazoVigente) throw plazoConfirmacionVencido();
             vencer(viaje);
             return viajeMapper.toViajeRespuesta(viaje,
                     "El plazo de confirmación de 12 horas venció; el viaje quedó VENCIDO");
         }
 
         viaje.setConfirmado(true);
-        viaje.setFechaConfirmacion(LocalDateTime.now(clock));
+        viaje.setFechaConfirmacion(ahora);
         Viaje guardado = viajeRepository.save(viaje);
 
         List<Solicitud> aceptadas = solicitudRepository.findByViajeIdAndEstadoIn(
@@ -241,6 +266,28 @@ public class ViajeService {
 
         return viajeMapper.toViajeRespuesta(guardado,
                 "Viaje confirmado; se notificó a los pasajeros aceptados");
+    }
+
+    public void validarConfirmacion(Viaje viaje) {
+        validarEstadoConfirmacion(viaje);
+        if (viaje.isConfirmado()) throw new BusinessException("El viaje ya estaba confirmado");
+        if (!plazoConfirmacionVigente(viaje, LocalDateTime.now(clock))) throw plazoConfirmacionVencido();
+    }
+
+    private void validarEstadoConfirmacion(Viaje viaje) {
+        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
+            throw new BusinessException(
+                    "El viaje no puede confirmarse; estado actual: " + viaje.getEstado());
+        }
+    }
+
+    private boolean plazoConfirmacionVigente(Viaje viaje, LocalDateTime ahora) {
+        return Duration.between(ahora, horaSalida(viaje)).compareTo(PLAZO_CONFIRMACION) >= 0;
+    }
+
+    private BusinessException plazoConfirmacionVencido() {
+        return new BusinessException("El viaje debe confirmarse con al menos "
+                + PLAZO_CONFIRMACION.toHours() + " horas de anticipación.");
     }
 
     @Transactional
@@ -263,17 +310,7 @@ public class ViajeService {
                             + " a las " + viaje.getHora() + " ya había sido completado.");
             return viajeMapper.toViajeRespuesta(viaje, "El viaje ya había sido completado");
         }
-        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
-            throw new BusinessException(
-                    "El viaje no puede iniciarse; estado actual: " + viaje.getEstado());
-        }
-        if (!viaje.isConfirmado()) {
-            throw new BusinessException("El viaje debe estar confirmado para poder iniciarlo");
-        }
-
-        if (LocalDateTime.now(clock).isBefore(horaSalida(viaje))) {
-            throw new BusinessException("El viaje no puede iniciarse antes de su hora programada");
-        }
+        validarInicio(viaje);
         viaje.setEstado(EstadoViaje.EN_PROGRESO);
         Viaje iniciado = viajeRepository.save(viaje);
 
@@ -292,6 +329,19 @@ public class ViajeService {
         return viajeMapper.toViajeRespuesta(iniciado, "Viaje iniciado");
     }
 
+    public void validarInicio(Viaje viaje) {
+        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
+            throw new BusinessException(
+                    "El viaje no puede iniciarse; estado actual: " + viaje.getEstado());
+        }
+        if (!viaje.isConfirmado()) {
+            throw new BusinessException("El viaje debe estar confirmado para poder iniciarlo");
+        }
+        if (LocalDateTime.now(clock).isBefore(horaSalida(viaje))) {
+            throw new BusinessException("El viaje no puede iniciarse antes de su hora programada");
+        }
+    }
+
     @Transactional
     public ViajeRespuesta completar(Long id) {
         Usuario conductor = usuarioService.usuarioActual();
@@ -305,12 +355,7 @@ public class ViajeService {
                             + " a las " + viaje.getHora() + " ya estaba completado.");
             return viajeMapper.toViajeRespuesta(viaje, "El viaje ya estaba completado");
         }
-        if (viaje.getEstado() != EstadoViaje.EN_PROGRESO) {
-            throw new BusinessException(
-                    "El viaje solo puede completarse desde EN_PROGRESO; estado actual: "
-                            + viaje.getEstado());
-        }
-
+        validarFinalizacion(viaje);
         viaje.setEstado(EstadoViaje.COMPLETADO);
         Viaje completado = viajeRepository.save(viaje);
 
@@ -330,42 +375,52 @@ public class ViajeService {
         return viajeMapper.toViajeRespuesta(completado, "Viaje completado");
     }
 
+    public void validarFinalizacion(Viaje viaje) {
+        if (viaje.getEstado() != EstadoViaje.EN_PROGRESO) {
+            throw new BusinessException(
+                    "El viaje solo puede completarse desde EN_PROGRESO; estado actual: " + viaje.getEstado());
+        }
+    }
+
+    public record ImpactoCancelacion(TipoPenalidad penalidad, List<Long> solicitudes, long pasajerosAvisados) { }
+
+    @Transactional(readOnly = true)
+    public ImpactoCancelacion evaluarCancelacion(Viaje viaje) {
+        Usuario usuario = usuarioService.usuarioActual();
+        autorizarCancelacion(viaje, usuario);
+        Duration hastaSalida = validarCancelacion(viaje, LocalDateTime.now(clock));
+        return impactoCancelacion(hastaSalida, solicitudesAfectadas(viaje.getId()), usuario.getId());
+    }
+
     @Transactional
     public ViajeRespuesta cancelar(Long id) {
+        return cancelar(id, null);
+    }
+
+    @Transactional
+    public ViajeRespuesta cancelar(Long id, ImpactoCancelacion impactoEsperado) {
         Usuario usuario = usuarioService.usuarioActual();
         // Bloquear la misma fila que usa la aceptacion: evita carreras entre
         // aceptar una solicitud, cancelar un viaje e iniciar un viaje.
         Viaje viaje = viajeRepository.bloquearParaAceptar(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Viaje no encontrado"));
 
-        boolean esConductor = viaje.getRuta().getConductor().getId().equals(usuario.getId());
-        boolean esAutor = viaje.getCanceladoPor() != null
-                && viaje.getCanceladoPor().getId().equals(usuario.getId());
-        if (!esConductor && !esAutor) {
-            boolean aceptada = solicitudRepository.existsByViajeIdAndPasajeroIdAndEstadoIn(
-                    id, usuario.getId(), List.of(EstadoSolicitud.ACEPTADA));
-            if (!aceptada) {
-                throw new NoPermitidoException(
-                        "Solo el conductor o un pasajero con solicitud aceptada puede cancelar el viaje");
-            }
-        }
+        autorizarCancelacion(viaje, usuario);
 
         if (viaje.getEstado() == EstadoViaje.CANCELADO) {
             return viajeMapper.toViajeRespuesta(viaje, "El viaje ya estaba cancelado");
         }
-        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
-            throw new BusinessException(
-                    "El viaje no puede cancelarse; estado actual: " + viaje.getEstado());
-        }
-
-        Duration hastaSalida = Duration.between(LocalDateTime.now(clock), horaSalida(viaje));
-        if (hastaSalida.isNegative()) {
-            throw new BusinessException("El viaje ya ocurrió");
+        LocalDateTime ahora = LocalDateTime.now(clock);
+        Duration hastaSalida = validarCancelacion(viaje, ahora);
+        List<Solicitud> involucradas = solicitudesAfectadas(id);
+        if (impactoEsperado != null
+                && !impactoEsperado.equals(impactoCancelacion(hastaSalida, involucradas, usuario.getId()))) {
+            throw new BusinessException("Cambió la penalidad o las solicitudes afectadas. Solicita una nueva propuesta de cancelación.");
         }
         TipoPenalidad penalidad = clasificarPenalidad(hastaSalida);
 
         viaje.setCanceladoPor(usuario);
-        viaje.setFechaCancelacion(LocalDateTime.now(clock));
+        viaje.setFechaCancelacion(ahora);
         viaje.setEstado(EstadoViaje.CANCELADO);
         Viaje cancelado = viajeRepository.save(viaje);
 
@@ -379,8 +434,6 @@ public class ViajeService {
                     .build());
         }
 
-        List<Solicitud> involucradas = solicitudRepository.findByViajeIdAndEstadoIn(
-                id, List.of(EstadoSolicitud.PENDIENTE, EstadoSolicitud.ACEPTADA));
         for (Solicitud solicitud : involucradas) {
             solicitud.setAfectadaPorCancelacionViaje(true);
             solicitud.setEstado(EstadoSolicitud.CANCELADA);
@@ -407,17 +460,17 @@ public class ViajeService {
                 + " (" + viaje.getRuta().getOrigen() + " → " + viaje.getRuta().getDestino()
                 + ") fue cancelado por " + usuario.getNombre() + urgencia + ".";
         for (Usuario destinatario : aNotificar) {
-            notificacionService.notificar(destinatario, tipoNotificacion,
+            notificacionService.notificarCancelacion(viaje, destinatario, tipoNotificacion,
                     "Viaje cancelado", mensaje);
         }
 
         String mensajeActor;
         if (penalidad == null) {
-            notificacionService.notificar(usuario, TipoNotificacion.EXITO, "Viaje cancelado",
+            notificacionService.notificarCancelacion(viaje, usuario, TipoNotificacion.EXITO, "Viaje cancelado",
                     "Cancelaste el viaje con más de 24 horas de anticipación; no se aplica penalidad.");
             mensajeActor = "Viaje cancelado sin penalidad (más de 24 horas de anticipación)";
         } else {
-            notificacionService.notificar(usuario, TipoNotificacion.ADVERTENCIA,
+            notificacionService.notificarCancelacion(viaje, usuario, TipoNotificacion.ADVERTENCIA,
                     "Penalidad registrada",
                     "Cancelaste el viaje con " + hastaSalida.toHours()
                             + " horas de anticipación; se registró una penalidad "
@@ -427,6 +480,35 @@ public class ViajeService {
         }
 
         return viajeMapper.toViajeRespuesta(cancelado, mensajeActor);
+    }
+
+    private void autorizarCancelacion(Viaje viaje, Usuario usuario) {
+        if (usuario.getRolPrincipal() != Rol.CONDUCTOR
+                || !viaje.getRuta().getConductor().getId().equals(usuario.getId())) {
+            throw new NoPermitidoException("Solo el conductor propietario puede cancelar el viaje");
+        }
+    }
+
+    private Duration validarCancelacion(Viaje viaje, LocalDateTime ahora) {
+        if (viaje.getEstado() != EstadoViaje.PROGRAMADO) {
+            throw new BusinessException(
+                    "El viaje no puede cancelarse; estado actual: " + viaje.getEstado());
+        }
+        Duration hastaSalida = Duration.between(ahora, horaSalida(viaje));
+        if (hastaSalida.isNegative()) throw new BusinessException("El viaje ya ocurrió");
+        return hastaSalida;
+    }
+
+    private List<Solicitud> solicitudesAfectadas(Long viajeId) {
+        return solicitudRepository.findByViajeIdAndEstadoIn(
+                viajeId, List.of(EstadoSolicitud.PENDIENTE, EstadoSolicitud.ACEPTADA));
+    }
+
+    private ImpactoCancelacion impactoCancelacion(Duration hastaSalida, List<Solicitud> afectadas, Long actorId) {
+        long avisados = afectadas.stream().map(s -> s.getPasajero().getId())
+                .filter(id -> !id.equals(actorId)).distinct().count();
+        return new ImpactoCancelacion(clasificarPenalidad(hastaSalida),
+                afectadas.stream().map(Solicitud::getId).sorted().toList(), avisados);
     }
 
     @Scheduled(fixedRate = 300000)
@@ -514,7 +596,7 @@ public class ViajeService {
         }
     }
 
-    private void validarNuevaSalida(ViajeRequest request) {
+    public void validarNuevaSalida(ViajeRequest request) {
         if (request == null || request.fecha() == null || request.hora() == null) {
             throw new CamposInvalidosException("La fecha y la hora son obligatorias");
         }
@@ -523,7 +605,7 @@ public class ViajeService {
             throw new CamposInvalidosException("La fecha y hora del viaje deben ser futuras");
         }
         if (salida.isBefore(LocalDateTime.now(clock).plus(PLAZO_CONFIRMACION))) {
-            throw new BusinessException("La salida debe tener al menos 12 horas de anticipación");
+            throw new com.uniride.exceptions.SalidaConPocaAnticipacionException();
         }
     }
 

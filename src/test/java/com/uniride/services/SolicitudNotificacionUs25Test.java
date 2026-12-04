@@ -12,6 +12,7 @@ import com.uniride.entities.Usuario;
 import com.uniride.entities.Viaje;
 import com.uniride.enums.EstadoSolicitud;
 import com.uniride.enums.EstadoViaje;
+import com.uniride.enums.Rol;
 import com.uniride.exceptions.BusinessException;
 import com.uniride.mappers.SolicitudMapper;
 import com.uniride.repositories.AcuerdoCompensacionRepository;
@@ -51,7 +52,7 @@ class SolicitudNotificacionUs25Test {
         servicio = new SolicitudService(solicitudes, viajes, perfiles, acuerdos, metodos,
                 mapper, usuarioService, notificaciones, penalidades);
         conductor = Usuario.builder().id(1L).nombre("Conductor").build();
-        pasajero = Usuario.builder().id(2L).nombre("Pasajero").build();
+        pasajero = Usuario.builder().id(2L).nombre("Pasajero").rolPrincipal(Rol.PASAJERO).build();
         Ruta ruta = Ruta.builder().id(10L).conductor(conductor).capacidadMaxima(3).build();
         viaje = Viaje.builder().id(20L).ruta(ruta).estado(EstadoViaje.PROGRAMADO)
                 .fecha(LocalDate.now().plusDays(3)).hora(LocalTime.NOON).build();
@@ -72,7 +73,7 @@ class SolicitudNotificacionUs25Test {
     }
 
     @Test
-    void cancelacionRepetidaNotificaSinVolverAGuardar() {
+    void cancelacionRepetidaNoVuelveAGuardarNiNotificar() {
         Solicitud solicitud = Solicitud.builder().id(55L).estado(EstadoSolicitud.CANCELADA)
                 .pasajero(pasajero).viaje(viaje).build();
         when(usuarioService.usuarioActual()).thenReturn(pasajero);
@@ -81,8 +82,7 @@ class SolicitudNotificacionUs25Test {
         when(solicitudes.findByIdAndPasajeroId(55L, 2L)).thenReturn(Optional.of(solicitud));
         assertThatThrownBy(() -> servicio.cancelar(55L))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("ya fue cancelada");
-        verify(notificaciones).notificarAccionYaRealizada(eq(pasajero),
-                eq("Solicitud ya cancelada"), anyString());
+        verifyNoInteractions(notificaciones);
         verify(solicitudes, never()).save(any(Solicitud.class));
     }
 

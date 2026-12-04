@@ -44,7 +44,7 @@ class EstadosConcurrentesSolicitud113Test {
         servicio = new SolicitudService(solicitudes, viajes, perfiles, acuerdos, metodos,
                 mapper, usuarios, notificaciones, penalidades);
         conductor = Usuario.builder().id(1L).nombre("Conductor").build();
-        pasajero = Usuario.builder().id(2L).nombre("Pasajero").build();
+        pasajero = Usuario.builder().id(2L).nombre("Pasajero").rolPrincipal(com.uniride.enums.Rol.PASAJERO).build();
         LocalDateTime salida = LocalDateTime.now().plusHours(48);
         Ruta ruta = Ruta.builder().id(3L).conductor(conductor)
                 .origen("Surco").destino("UPC").capacidadMaxima(2).estado(EstadoRuta.ACTIVA).build();

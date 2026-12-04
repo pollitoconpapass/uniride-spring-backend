@@ -1,586 +1,192 @@
-# Documento sobre como integrar un agente con Spring AI
+# Integración y extensión del agente Spring AI
 
-## Requisitos
+Esta guía describe la implementación de UniRide con Spring AI y Groq. El laboratorio de Gemini se conserva como referencia histórica. Las herramientas se descubren mediante Spring y reutilizan los servicios de negocio. La confirmación por texto se procesa directamente en Java antes de llamar al modelo.
 
-- Java 21, Maven, JWT Secret
-- Una clave de algun servicio de IA (Gemini)
+## Configuración actual
 
-## Configuracion
+El [laboratorio original](historico/instrucciones_agente_spring_ai_laboratorio.md) se conserva como referencia histórica; sus snippets no son instrucciones de despliegue actuales.
 
-- Dependencias en el `pom.xml`
-- Configuración del servicio externo de IA en `application.yaml`
+- Java 21, Spring Boot 4.1.1, Spring AI 2.0.2.
+- Starter `spring-ai-starter-model-openai`, conectado a `https://api.groq.com/openai/v1`.
+- Clave privada `GROQ_API_KEY`; modelo `openai/gpt-oss-120b`, temperatura 0.1.
+- `spring.ai.openai.max-retries: 0`, `spring.ai.retry.max-attempts: 1`, timeout 30 segundos y herramientas paralelas desactivadas.
+- No habilitar Structured Outputs, JSON mode ni `.entity(ChatResponse.class)` en el flujo con tools. La [compatibilidad documentada por Groq](https://console.groq.com/docs/structured-outputs) excluye tool use con Structured Outputs.
+- La aplicación utiliza Flyway y `ddl-auto: validate`; no cambiar el esquema con Hibernate.
 
-## Buenas Prácticas
+## Responsabilidades
 
-### Implementar DTOs del chat: ChatRequest, ViajeSummary, ChatResponse, etc. (Todo dentro de un directorio: `uniride/agent/dto/`)
+| Componente | Responsabilidad |
+|---|---|
+| AgentController | Validar petición de chat y devolver DTO |
+| AgentService | Resolver usuario y sesión, procesar los turnos verificables en Java y consultar al proveedor cuando se necesitan sus herramientas |
+| AgentConversationStore | Propiedad, TTL, límites, exclusión de mensajes simultáneos y referencia de la propuesta actual |
+| ConfirmationIntent | Reconocer respuestas completas de confirmación o cancelación y distinguirlas de preguntas y decisiones condicionales |
+| AgentConfig | Prompt y construcción de ChatClient; no contiene permisos efectivos |
+| AgentRouter | Catálogo de capacidades, selección por rol y contexto técnico, presupuesto y recibos por turno |
+| GroqHttpDiagnostics | Contar peticiones HTTP del chat y resumir los datos de cuota admitidos en el log |
+| tools/conductor, tools/pasajero, tools/shared | Consultas autorizadas y preparación de operaciones en sus servicios de dominio |
+| AgentQueryService | Lecturas paginadas sin sincronizaciones ni efectos secundarios |
+| ContribucionTools | Identificación autorizada del viaje y sugerencia referencial para el pasajero |
+| ContribucionService | Reglas y cálculo de US29 compartidos por el endpoint tradicional y el agente |
+| ReportesTools y RutaTools | Estadísticas, frecuencia e historial compartidos y ranking exclusivo del conductor |
+| EstadisticasService | Totales de actividad, frecuencia histórica, ranking de rutas y generación del historial en PDF |
+| HistorialController | Descarga autenticada del PDF mediante `GET /api/historial/pdf` |
+| CompensacionTools | Consulta de métodos propios y preparación de registro, edición, cambio de estado o eliminación |
+| ConfirmationService | Guardar propuestas, validar propietario, estado y expiración, y resolver operaciones de forma transaccional e idempotente |
+| ConfirmationController | Exponer los endpoints autenticados de consulta, confirmación y cancelación |
+| Services existentes | Autoridad de reglas de capacidad, fechas, estados, propiedad y notificaciones |
 
-### Configurar ChatClient dentro de `uniride/agent/AgentConfig.java`.
+Spring descubre los componentes por `@ComponentScan`; usar inyección por constructor. Evitar dependencias circulares y llamadas manuales a configuración.
 
-Ejemplo de codigo (de otro proyecto):
+## Contexto y consumo del proveedor
 
-```java
-package com.hampcode.ticketsales.agent;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-@Configuration
-public class AgentConfig {
-  private static final String SYSTEM = """
+El prompt de sistema se carga desde `classpath:agent/system-prompt.md`. Cada
+petición incluye las reglas comunes y la sección del rol autenticado. El
+catálogo cuenta 18 capacidades de conductor, 5 de pasajero y 16 compartidas.
+El router prioriza una aclaración activa y filtra las preparaciones cuando detecta
+una negación o una pregunta informativa. En una petición abierta, Spring AI recibe
+los callbacks del ámbito autorizado. Coordinación, contribución y PDF reciben un
+`ToolContext` construido en Java con el mensaje y los datos de la conversación.
+Los servicios comprueban permisos y propiedad. Groq recibe hasta cuatro
+intercambios completos previos además de la petición actual.
 
-      # ROL
+El backend guarda una página acotada de referencias recientes por consulta y
+valida la opción vigente antes de preparar. Los datos de una aclaración personal
+se retienen en el borrador y el historial del modelo usa un resumen del turno.
+El catálogo separa la disponibilidad del callback de la autorización de la
+preparación. Una selección de Groq debe corroborarse con el mensaje o el
+formulario vigente antes de preparar una escritura.
 
-      Eres el asistente de una plataforma de venta de entradas.
+En `DEBUG`, `AgentService` informa rol y herramientas ofrecidas.
+`AgentRouter` informa el callback elegido, si el recorrido fue local o
+semántico y el estado producido. `GroqHttpDiagnostics` informa las rondas
+HTTP. Estos mensajes excluyen texto personal, argumentos y credenciales.
 
-      # REGLAS
+Las decisiones de confirmación, las sugerencias US29 reconocidas, las consultas
+explícitas de listado propio de métodos y las preparaciones de compensación con
+datos verificados se resuelven directamente en Java. Cuando el modelo selecciona
+una preparación genérica o un listado de métodos en un turno simple, Spring AI
+puede entregar el recibo de la herramienta directamente al backend. Esta ruta
+ahorra la ronda que pediría al modelo explicar el recibo. Las posibles peticiones
+compuestas conservan las rondas necesarias para combinar resultados.
 
-      - Responde en español, breve y amable.
-      - Datos reales: usa siempre las tools. Nunca inventes eventos,
-      fechas, precios ni cupos.
-      - El usuario escribe informal (abreviaciones, errores): interpreta
-      su intención y no exijas nombres exactos.
-      - Al buscar por nombre usa una palabra clave corta, sin tildes y tal
-      como la escribió el usuario.
-      - Si falta un dato para continuar, pregúntalo.
-      - Si no hay resultados, dilo con claridad.
+## Agregar una herramienta de consulta
 
-      # FORMATO DE RESPUESTA
+1. Verificar la regla de negocio y autorización del endpoint equivalente. No basta con copiar `@PreAuthorize` al prompt.
+2. Obtener identidad mediante `UsuarioService.usuarioActual()` y verificar el rol actual. No aceptar usuarioId/correo del modelo como propietario.
+3. Reutilizar un servicio de consulta de solo lectura. Comprobar su implementación: un método llamado «listar» puede sincronizar y escribir, como ocurría con las rutas.
+4. Usar paginación estable en SQL para listados. `PaginaAgente<T>` informa `hayMas`, `total`, `pagina` y `tamano`. Para agregaciones de negocio, conservar el contrato del servicio reutilizado.
+5. Crear un DTO pequeño con datos estrictamente autorizados. No devolver entidades JPA, contraseñas, correos de terceros, teléfonos privados ni tokens.
+6. Exponer un método `@Tool` con nombre estable, descripción clara y parámetros opcionales donde se pueda pedir un dato faltante. Validar argumentos en Java.
+7. Registrar la capacidad en `AgentRouter` con su ámbito, modo y contexto. El sobre `ResultadoAgente(tipo,datos)` admite nuevos tipos. Las listas heredadas proyectan rutas, viajes y métodos.
+8. Agregar pruebas de rol, propiedad, filtros, página siguiente y ausencia de escrituras. Simular el proveedor; nunca usar una clave real en tests.
 
-      - Responde siempre y solo con el JSON pedido: nada de texto fuera de
-      él, ni siquiera una pregunta.
-      - message: la respuesta completa para el usuario. Nunca vacío.
-      - events: lo que devolvieron las tools. Vacío si no usaste ninguna.
-      """;
-      @Bean
-      ChatClient chatClient(ChatClient.Builder builder) {
-          return builder
-          .defaultSystem(SYSTEM)
-          .build();
-          }
-  }
+`resultados` es el contrato extensible de `ChatResponse`. Las listas heredadas siguen disponibles para los clientes existentes.
 
+### Sugerencia de contribución (US29)
+
+`sugerirContribucionViaje` usa `ToolContext` para recibir los filtros tipados que
+Java obtiene del mensaje actual o de una aclaración en la misma conversación.
+La identificación y el rol salen de la sesión autenticada. El ID se obtiene de
+la consulta autorizada después de comprobar que solo hay una coincidencia.
+`ContribucionService.sugerencia` calcula el importe y devuelve el mismo DTO de
+US29 que usa `GET /api/viajes/{id}/sugerencia-contribucion`.
+La selección y el cálculo ocurren en una transacción de solo lectura con una
+vista coherente del viaje.
+
+En un turno de contribución reconocido, Java llama al callback con los filtros
+verificados y el presupuesto vigente. El texto de éxito o aclaración y `resultados`
+proceden del recibo Java. La sugerencia es informativa y no requiere confirmación.
+
+La continuidad usa filtros tipados, limitados a la conversación y al rol del
+pasajero. Ante una aclaración, la herramienta vuelve a verificar las coincidencias
+en la base. Un cambio de tema descarta los filtros de contribución. El chat de voz
+reutiliza el mismo flujo. [Contrato y ejemplos de US29](agente_flujo.md#sugerencia-de-contribución-us29)
+
+### Herramientas de reportes implementadas
+
+| Herramienta | Servicio y DTO | Selección desde el chat |
+|---|---|---|
+| `consultarMisEstadisticas` | `resumen()` → `EstadisticasRespuesta` | Totales completados por rol, cancelaciones o penalidades acumuladas |
+| `consultarMiFrecuenciaViajes` | `analisisSemanal()` → `AnalisisSemanalRespuesta` | Frecuencia histórica, días más frecuentes, viajes de un día concreto y cancelaciones propias o de terceros |
+| `consultarRankingMisRutas` | `rankingRutas()` → `RankingRutasRespuesta` | Rutas más usadas o penalidades por ruta del conductor autenticado |
+| `prepararDescargaHistorialPdf` | Descriptor para `GET /api/historial/pdf`, que invoca `exportarHistorialPDF()` | Descarga del historial en PDF con filtros de fechas y tipo de viaje |
+
+Los métodos de `EstadisticasService` obtienen la identidad a partir de `UsuarioService.usuarioActual()`. Las herramientas consumen el mismo presupuesto por turno que las demás consultas. El ranking requiere el rol activo `CONDUCTOR`, validado en el callback antes de llamar al servicio. Resumen, frecuencia y descarga PDF están disponibles para `CONDUCTOR` y `PASAJERO`.
+
+La frecuencia se habilita a partir de cinco viajes completados y conserva los siete días, los recuentos de cancelaciones y los días con cero viajes. El ranking requiere cinco viajes completados como conductor. Si cualquiera de los dos devuelve `suficientesDatos: false`, se conserva el mensaje de negocio. El prompt orienta la selección de la herramienta y describe el alcance histórico sin filtros temporales.
+
+Groq puede devolver texto válido con `STOP` y omitir uno o varios reportes. `AgentService` completa los reportes explícitos que quedaron sin recibo. El router usa `{}` como argumento y conserva el mismo presupuesto y las mismas comprobaciones. Si se agota el presupuesto se aplica `TOOL_LIMIT`. Java compone `message` con los datos capturados y reutiliza los recibos del turno.
+
+El esquema de `prepararDescargaHistorialPdf` está vacío para el modelo. Java resuelve `desde`, `hasta` y `tipo` a partir del mensaje actual y pasa los filtros en un `ToolContext` interno. Si la petición de PDF es ambigua o inválida, el chat pide aclaración y conserva los demás resultados válidos del turno. El descriptor solo contiene metadatos y una ruta relativa. El endpoint autenticado aplica los filtros, consulta el historial del usuario y devuelve el PDF al cliente.
+
+La detección de reportes se limita a expresiones explícitas en español. Las referencias de reportes que solo se entienden por la memoria de conversación, los listados y las búsquedas siguen el flujo habitual. El manejo de errores del proveedor y el protocolo de confirmación siguen aplicándose en sus respectivas rutas. El contrato HTTP y los ejemplos de Swagger están en [Reportes de viajes por chat](agente_flujo.md#reportes-de-viajes-por-chat).
+
+## Agregar una herramienta de escritura
+
+Una tool de escritura debe **preparar**, nunca ejecutar el servicio de negocio directamente.
+
+1. Incorporar un tipo concreto en `TipoOperacion` y su DTO real de parámetros. Evitar deserialización polimórfica a clases indicadas por el modelo.
+2. Extraer o reutilizar validadores puros del servicio existente; aplicarlos al preparar y al ejecutar. Jakarta Validation debe invocarse explícitamente para llamadas Java internas.
+3. Resolver el recurso por filtros completos y detectar ambigüedad global antes de preparar. No seleccionar «el primero» entre varias coincidencias.
+4. Guardar únicamente parámetros necesarios, ID del usuario autenticado, resumen exacto y snapshot de los datos que acepta el usuario. No almacenar el mensaje completo ni credenciales.
+5. Reutilizar expiración, UUID aleatorio, bloqueo de confirmación propia y comprobación del rol actual. En ejecución, tomar locks compatibles con las operaciones tradicionales y comparar nuevamente el snapshot.
+6. Ejecutar el servicio existente y guardar el resultado en la misma transacción. No marcar EJECUTADA si falla negocio o commit. No introducir reintentos de escrituras.
+7. Registrar la capacidad como preparación en `AgentRouter` y probar el límite de una operación por turno. `ConfirmationService` resuelve las decisiones explícitas del usuario.
+8. Añadir tests de preparación sin efectos, rol cambiado, propiedad ajena, expiración, cancelación, snapshot cambiado, reglas revalidadas, rollback, confirmación duplicada y concurrencia PostgreSQL.
+
+Una operación nueva que utiliza `ConfirmationService` hereda la confirmación y cancelación textual. El chat resuelve respuestas completas como «sí» o «no, gracias» antes de llamar a Groq y recibe el UUID exclusivamente de la conversación autenticada. La aplicación también puede llamar a `POST /api/agent/confirmaciones/{id}/confirmar` o `/cancelar`, sin parámetros ni cuerpo. La misma confirmación persistida respalda ambas vías. Si el resultado de red es incierto, consulta primero el UUID de la propuesta mediante `GET /api/agent/confirmaciones/{id}`. Ver [contrato y ejemplos de Swagger](agente_flujo.md#preparación-y-confirmación).
+
+La resolución por chat inspecciona el estado persistido bajo el mismo bloqueo que protege la ejecución. Esto permite distinguir una decisión nueva de una repetición, incluso cuando la aplicación y el chat actúan a la vez. `ChatResponse.resolucionConfirmacion` informa el estado observado y el recibo disponible. Las respuestas de los endpoints dedicados conservan `ConfirmacionResumen`.
+
+### Gestión de métodos de compensación
+
+`CompensacionTools` define `actualizarMetodoCompensacion`, `cambiarEstadoMetodoCompensacion` y `eliminarMetodoCompensacion`. Java identifica el método mediante `tipoActual` y `descripcionActual`. `actualizarMetodoCompensacion` admite `nuevoTipo` y `nuevaDescripcion`, y `cambiarEstadoMetodoCompensacion` utiliza `activo` para indicar el estado deseado. `ConfirmationService` consulta las coincidencias propias mediante `MetodoCompensacionService` y detecta ambigüedad antes de preparar el cambio.
+
+`ConfirmationService` guarda el estado del método al preparar la operación y compara ese estado al confirmar. Los tres tipos nuevos reutilizan `MetodoCompensacionService` para aplicar los cambios, validar duplicados y conservar las solicitudes vinculadas. Flyway V8 amplía la restricción `CHECK` del tipo en `agent_confirmaciones`. El protocolo conserva el límite de una preparación por turno y comparte las validaciones entre chat y endpoints dedicados.
+
+La detección de compensación evalúa el mensaje actual y los borradores de la sesión. Las preguntas reconocidas sobre tipos o procedimientos reciben una respuesta Java con `operacion: null` y `resultados: []`. Las órdenes negadas bloquean la preparación. El registro exige que la herramienta de compensación corresponda a la intención actual y usa los argumentos comprobados a partir de la petición.
+
+Las peticiones reconocidas de registro, edición, cambio de estado o eliminación usan el callback de preparación desde Java cuando los argumentos están completos. La llamada usa el presupuesto del turno, la captura de resultados y el límite de una preparación. Al confirmar por cualquiera de las vías, el servicio guarda la ejecución de negocio, la notificación y el recibo en una transacción.
+
+La sesión mantiene borradores tipados para registrar, editar o eliminar. Un borrador conserva los datos explícitos de la petición y admite una respuesta breve al dato solicitado. La referencia de la propuesta actual se guarda por separado y depende de un recibo estructurado del servidor. Un cambio de tema desvincula la referencia de la conversación. La propuesta persistida permanece consultable con su UUID y el JWT del propietario. Para las pruebas manuales, consulta [Gestión de métodos de compensación en Swagger](agente_flujo.md#probar-la-gestión-de-métodos-de-compensación).
+
+## Salida y errores
+
+La salida del LLM es texto no confiable. El servidor valida que conserve contenido y que respete el formato esperado. Las listas, operaciones, confirmaciones, cifras, descriptores de descarga e IDs proceden exclusivamente de callbacks Java y persistencia. El mensaje de una operación usa el resumen o resultado del backend. En los reportes, Java compone `message` a partir de las respuestas registradas en `resultados`, incluso si un turno combina estadísticas y una descarga PDF.
+
+Un fallo antes de resultados se traduce a ErrorRespuesta con HTTP apropiado y código estable: 429 cuota, 502 formato/herramienta rechazada, 503 indisponibilidad/credencial del proveedor y 504 timeout. No exponer cuerpos de error Groq, prompts ni secretos en mensajes o logs. Si existen recibos, se devuelven con `advertencia` sin repetir llamadas. Ninguna solución debe crear una herramienta ficticia `json` ni desactivar la validación.
+
+`GroqHttpDiagnostics` registra a nivel `DEBUG` el estado HTTP y la cantidad
+de peticiones a `/chat/completions` del turno. Un 429 registra a nivel `WARN`
+el tipo de límite reconocido, `Retry-After` en segundos y los valores válidos
+de límite, saldo y reinicio de solicitudes y tokens. Los reinicios se registran
+como duraciones ISO 8601. Los valores ausentes o inválidos quedan sin dato. El
+tipo desconocido se registra como `DESCONOCIDO`.
+La instrumentación del chat registra solo campos de diagnóstico validados.
+Activa el nivel `DEBUG` para el paquete `com.uniride.agent` en desarrollo para
+contar peticiones en los turnos exitosos. [Referencia de límites de Groq](https://console.groq.com/docs/rate-limits)
+
+## Memoria
+
+La sesión se identifica con UUID vinculado al usuario, no por correo. `conversationId` es opcional en la petición y vuelve en la respuesta. Omitirlo inicia sesión independiente. Se guardan veinte mensajes en RAM, con TTL de treinta minutos, máximo cien peticiones por sesión, cinco sesiones por usuario y mil por instancia. No se almacenan tool transcripts completos. Reiniciar pierde memoria; las confirmaciones persisten en PostgreSQL. El cambio de rol invalida el contexto. Los patrones de credenciales reconocidos se rechazan antes de enviar al proveedor; la detección es una protección adicional y no un sistema general de clasificación de datos personales.
+
+## Pruebas y colaboración del equipo
+
+```powershell
+.\mvnw.cmd clean test
+.\mvnw.cmd verify
+powershell -File scripts/test-agent-postgres.ps1
 ```
 
-El prompt tiene una estructura fija de secciones: ROL, REGLAS y FORMATO DE RESPUESTA. Cualquier grupo puede reutilizarla cambiando solo el contenido de cada sección. No hace falta listar jergas: los modelos ya entienden el lenguaje informal, basta con indicarlo en las reglas.
+La suite rápida utiliza H2 aislado, mocks y un servidor HTTP loopback que reproduce la API Groq. La suite PostgreSQL utiliza Flyway real, Hibernate validate y pruebas de concurrencia/rollback. El script jamás acepta una URL de base existente. Las pruebas no deben consumir Groq ni Supabase.
 
-### Servicio y controller del agente (dentro de `/uniride/agent/`)
-
-AgentService.java (ejemplo de otro proyecto)
-
-```java
-  package com.hampcode.ticketsales.agent;
-  import com.hampcode.ticketsales.agent.dto.ChatResponse;
-  import lombok.RequiredArgsConstructor;
-  import org.springframework.ai.chat.client.ChatClient;
-  import org.springframework.stereotype.Service;
-
-  @Service
-  @RequiredArgsConstructor
-  public class AgentService {
-      private final ChatClient chatClient;
-
-      public ChatResponse chat(String message) {
-          // El agente responde con un objeto (salida estructurada), no con texto
-          libre
-          return chatClient.prompt()
-          .user(message)
-          .call()
-          .entity(ChatResponse.class);
-          }
-  }
-```
-
-.entity(ChatResponse.class) reemplaza a .content(): la respuesta ya no es un String sino un objeto
-
-AgentController.java
-
-```java
-package com.hampcode.ticketsales.agent;
-import com.hampcode.ticketsales.agent.dto.ChatRequest;
-import com.hampcode.ticketsales.agent.dto.ChatResponse;
-import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-
-@RestController
-@RequestMapping("/agent")
-@RequiredArgsConstructor
-public class AgentController {
-    private final AgentService agentService;
-    @PostMapping("/chat")
-    public ChatResponse chat(@Valid @RequestBody ChatRequest request) {
-        return agentService.chat(request.message());
-    }
-}
-```
-
-El controller solo recibe la petición y responde: la lógica del agente está en el servicio, como en el resto del proyecto.
-
-### Tools: Herramientas que el Agente podra utilizar (se implementa dentro de `/uniride/agent/tools/`)
-
-#### EventAgentTools.java (de otro proyecto)
-
-```java
-package com.hampcode.ticketsales.agent.tools;
-import com.hampcode.ticketsales.agent.dto.EventSummary;
-import com.hampcode.ticketsales.dto.response.EventResponseDTO;
-import com.hampcode.ticketsales.service.EventService;
-import lombok.RequiredArgsConstructor;
-import org.springframework.ai.tool.annotation.Tool;
-import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.stereotype.Component;
-import java.util.List;
-
-@Component
-@RequiredArgsConstructor
-public class EventAgentTools {
-    private final EventService eventService;
-    @Tool(description = """
-        Busca eventos por ciudad o por parte del nombre.
-        Úsala siempre que el usuario pregunte por eventos.
-    """)
-    public List<EventSummary> searchEvents(
-        @ToolParam(description = "Ciudad, solo si el usuario la menciona", required = false) String city,
-        @ToolParam(description = "Parte del nombre del evento, solo si el usuario la menciona", required = false) String name) {
-            return eventService.searchEvents(name, city, null, null, null, null, PageRequest.of(0, 5))
-                    .content()
-                    .stream()
-                    .map(this::toSummary)
-                    .toList();
-    }
-
-    private EventSummary toSummary(EventResponseDTO e) {
-        return new EventSummary(
-                e.id(), e.name(), e.date(), e.city(),
-                e.basePrice(), e.availableCapacity());
-    }
-}
-```
-
-La tool devuelve una lista de EventSummary: ese resultado vuelve al modelo, que lo usa para redactar el mensaje. La ciudad y el nombre son opcionales y el nombre se busca de forma parcial, así el usuario no necesita escribirlos exacto
-
-#### Registrar la tool (Dentro de `/uniride/agent/AgentConfig.java`)
-
-```java
-package com.hampcode.ticketsales.agent;
-import com.hampcode.ticketsales.agent.tools.EventAgentTools;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
-@Configuration
-public class AgentConfig {
-    private static final String SYSTEM = """
-    # ROL
-    Eres el asistente de una plataforma de venta de entradas.
-    # REGLAS
-    - Responde en español, breve y amable
-    - Datos reales: usa siempre las tools. Nunca inventes eventos,
-    fechas, precios ni cupos.
-    - El usuario escribe informal (abreviaciones, errores): interpreta
-    su intención y no exijas nombres exactos.
-    - Al buscar por nombre usa una palabra clave corta, sin tildes y tal
-    como la escribió el usuario.
-    - Si falta un dato para continuar, pregúntalo.
-    - Si no hay resultados, dilo con claridad.
-    # HERRAMIENTAS
-    - searchEvents: cuando pregunten qué eventos hay, por ciudad o por
-    nombre.
-    # FORMATO DE RESPUESTA
-    - Responde siempre y solo con el JSON pedido: nada de texto fuera de
-    él, ni siquiera una pregunta.
-    - message: la respuesta completa para el usuario. Nunca vacío.
-    - events: lo que devolvieron las tools. Vacío si no usaste ninguna.
-    """;
-    @Bean
-    ChatClient chatClient(ChatClient.Builder builder, EventAgentTools tools) {
-        return builder
-            .defaultSystem(SYSTEM)
-            .defaultTools(tools)
-            .build();
-    }
-}
-```
-
-### Modificar `GlobalExceptionHandler.java`
-
-```java
-import tools.jackson.core.JacksonException;
-...
-// el modelo de IA respondió texto en vez del JSON esperado
-@ExceptionHandler(JacksonException.class)
-public ResponseEntity<ErrorResponseDTO> handleAiFormat(JacksonException ex) {
-    return build(HttpStatus.BAD_GATEWAY, "El agente no pudo armar la respuesta, intenta de nuevo");
-}
-```
-
-A veces el modelo responde con texto en vez del JSON esperado. Spring AI lanza entonces una JacksonException y el GlobalExceptionHandler que ya existe la convierte en un error 502 con el mismo formato de los demás errores. Agrega el import junto a los demás y el método antes de build.
-
-### Tools de lectura por nombre (en `/uniride/agent/tools/EventAgentTools.java`)
-
-Ejemplo de otro proyecto:
-
-```java
-package com.hampcode.ticketsales.agent.tools;
-import com.hampcode.ticketsales.agent.dto.EventSummary;
-import com.hampcode.ticketsales.dto.response.EventResponseDTO;
-import com.hampcode.ticketsales.service.EventService;
-import lombok.RequiredArgsConstructor;
-import org.springframework.ai.tool.annotation.Tool;
-import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.stereotype.Component;
-import java.util.List;
-
-@Component
-@RequiredArgsConstructor
-public class EventAgentTools {
-    private final EventService eventService;
-    @Tool(description = """Busca eventos por ciudad o por parte del nombre. Sin filtros devuelve los próximos eventos. Úsala siempre que el usuario pregunte por eventos. """)
-    public List<EventSummary> searchEvents(
-        @ToolParam(description = "Ciudad, solo si el usuario la menciona", required = false) String city,
-        @ToolParam(description = "Parte del nombre del evento, solo si el usuario la menciona", required = false) String name) {
-            return find(name, city);
-    }
-    @Tool(description = """Consulta los cupos y el precio de un evento a partir de su nombre. Si devuelve más de un evento, pregunta al usuario cuál le interesa.""")
-    public List<EventSummary> checkAvailability(@ToolParam(description = "Nombre del evento, o parte de él") String name,
-                                                @ToolParam(description = "Ciudad, solo si el usuario la menciona", required = false) String city) {
-        return find(name, city);
-    }
-
-    // El usuario no conoce ids: el servidor resuelve el evento a partir del nombre y la ciudad
-    private List<EventSummary> find(String name, String city) {
-        return eventService.searchEvents(
-            name, city, null, null, null, null,
-            PageRequest.of(0, 5))
-                .content()
-                .stream()
-                .map(this::toSummary)
-                .toList();
-    }
-
-    private EventSummary toSummary(EventResponseDTO e) {
-        return new EventSummary(
-            e.id(), e.name(), e.date(), e.city(),
-            e.basePrice(), e.availableCapacity());
-    }
-}
-```
-
-El participante no conoce el id de un evento, por eso ninguna tool lo pide: checkAvailability recibe el nombre (y opcionalmente la ciudad) y el servidor busca el evento. Si hay variosque coinciden, la tool los devuelve todos y el agente pregunta cuál.
-
-### Tools de Escritura (en `/uniride/agent/tools/EventAgentTools.java`)
-
-```java
-package com.hampcode.ticketsales.agent.tools;
-import com.hampcode.ticketsales.agent.dto.EventSummary;
-import com.hampcode.ticketsales.agent.dto.PurchaseResult;
-import com.hampcode.ticketsales.dto.request.TicketRequestDTO;
-import com.hampcode.ticketsales.dto.response.EventResponseDTO;
-import com.hampcode.ticketsales.dto.response.TicketResponseDTO;
-import com.hampcode.ticketsales.service.EventService;
-import com.hampcode.ticketsales.service.TicketService;
-import lombok.RequiredArgsConstructor;
-import org.springframework.ai.tool.annotation.Tool;
-import org.springframework.ai.tool.annotation.ToolParam;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.stereotype.Component;
-import java.util.List;
-
-@Component
-@RequiredArgsConstructor
-public class EventAgentTools {
-    private final EventService eventService;
-    private final TicketService ticketService;
-    @Tool(description = ""
-            "
-            Busca eventos por ciudad o por parte del nombre.Sin filtros devuelve los próximos eventos.Úsala siempre que el usuario pregunte por eventos.
-            ""
-            ")
-            public List < EventSummary > searchEvents(
-                @ToolParam(description = "Ciudad, solo si el usuario la menciona",
-                    required = false) String city,
-                @ToolParam(description = "Parte del nombre del evento, solo si el
-                    usuario la menciona ", required = false)
-                    String name) {
-                    return find(name, city);
-                }
-                @Tool(description = ""
-                    "
-                    Consulta los cupos y el precio de un evento a partir de su nombre.Si devuelve más de un evento, pregunta al usuario cuál le interesa.
-                    ""
-                    ")
-                    public List < EventSummary > checkAvailability(
-                        @ToolParam(description = "Nombre del evento, o parte de él") String name,
-                        @ToolParam(description = "Ciudad, solo si el usuario la menciona",
-                            required = false) String city) {
-                        return find(name, city);
-                    }
-                    @Tool(description = ""
-                        "
-                        Inicia la compra de UNA entrada para el evento indicado por nombre y / o ciudad.NO registra la entrada: devuelve CONFIRMATION_REQUIRED con el evento y el precio para que el usuario confirme.Si varios eventos coinciden devuelve AMBIGUOUS.Si el usuario no dijo ningún evento devuelve MISSING_EVENT.
-                        ""
-                        ")
-                        public PurchaseResult requestTicket(
-                            @ToolParam(description = "Nombre del evento, o parte de él",
-                                required = false) String name,
-                            @ToolParam(description = "Ciudad, solo si el usuario la menciona",
-                                required = false) String city) {
-                            return buy(name, city, false);
-                        }
-                        @Tool(description = ""
-                            "
-                            Registra la entrada cuando el usuario YA confirmó la compra(dijo sí, confirmo, dale).Es la única forma de registrar una entrada.Devuelve PENDING si quedó registrada.
-                            ""
-                            ")
-                            public PurchaseResult confirmTicket(
-                                @ToolParam(description = "Nombre del evento que el usuario
-                                    confirmó ", required = false) String name,
-                                    @ToolParam(description = "Ciudad, solo si el usuario la menciona",
-                                        required = false) String city) {
-                                    return buy(name, city, true);
-                                }
-                                private PurchaseResult buy(String name, String city, boolean confirmed) {
-                                    requireParticipant();
-                                    if (isBlank(name) && isBlank(city)) {
-                                        return new PurchaseResult(null, null, null, "MISSING_EVENT");
-                                    }
-                                    List < EventSummary > matches = find(name, city);
-                                    EventSummary event = pickEvent(matches, name);
-                                    if (event == null) {
-                                        return new PurchaseResult(null, null, null, matches.isEmpty() ?
-                                            "NOT_FOUND" : "AMBIGUOUS");
-                                    }
-                                    if (!confirmed) {
-                                        return new PurchaseResult(null, event.name(), event.price(),
-                                            "CONFIRMATION_REQUIRED");
-                                    }
-                                    TicketResponseDTO t = ticketService
-                                        .purchaseTicket(new TicketRequestDTO(event.id()));
-                                    return new PurchaseResult(
-                                        t.id(), t.eventName(), t.pricePaid(), t.status());
-                                }
-                                // El usuario no conoce ids: el servidor resuelve el evento a partir del
-                                nombre y la ciudad private List < EventSummary > find(String name, String city) {
-                                    return eventService.searchEvents(
-                                            name, city, null, null, null, null,
-                                            PageRequest.of(0, 5))
-                                        .content()
-                                        .stream()
-                                        .map(this::toSummary)
-                                        .toList();
-                                }
-                                // Un solo resultado: ese. Varios: solo si uno coincide exactamente con el
-                                nombre dicho private EventSummary pickEvent(List < EventSummary > matches, String name) {
-                                    if (matches.size() == 1) {
-                                        return matches.get(0);
-                                    }
-                                    if (isBlank(name)) {
-                                        return null;
-                                    }
-                                    List < EventSummary > exact = matches.stream()
-                                    filter(e - > e.name().equalsIgnoreCase(name.trim()))
-                                        .toList();
-                                    return exact.size() == 1 ? exact.get(0) : null;
-                                }
-                                private boolean isBlank(String s) {
-                                    return s == null || s.isBlank();
-                                }
-                                private EventSummary toSummary(EventResponseDTO e) {
-                                    return new EventSummary(
-                                        e.id(), e.name(), e.date(), e.city(),
-                                        e.basePrice(), e.availableCapacity());
-                                }
-                                private void requireParticipant() {
-                                    Authentication auth = SecurityContextHolder
-                                        .getContext().getAuthentication();
-                                    boolean isParticipant = auth != null &&
-                                        auth.getAuthorities().stream()
-                                        .anyMatch(a - > a.getAuthority().equals("ROLE_PARTICIPANT"));
-                                    if (!isParticipant) {
-                                        throw new AccessDeniedException(
-                                            "Solo un participante puede comprar entradas");
-                                    }
-                                }
-                            }
-
-```
-
-La compra son dos tools con nombres que equivalen a lo que dice el usuario: requestTicket inicia la compra pero NO registra nada (devuelve CONFIRMATION_REQUIRED con el evento y el precio) y confirmTicket registra la entrada cuando el usuario confirma.
-Resultados posibles: PENDING (registrada), CONFIRMATION_REQUIRED, AMBIGUOUS (varios eventos coinciden), NOT_FOUND y MISSING_EVENT (no dijo cuál). La validación de rol es lo primero que se ejecuta: si quien llama no es PARTICIPANT, ni siquiera busca eventos.
-Aprobación de la compra. El flujo de dos pasos pide que el usuario apruebe: requestTicket no registra nada y solo confirmTicket lo hace. Hoy ese orden lo sigue el modelo porque el prompt (FLUJO DE COMPRA) se lo indica; el servidor solo garantiza el rol PARTICIPANT, y la entrada queda en estado PENDING (sin pagar). En un sistema real la aprobación debería ser un botón en la pantalla que llame directamente a POST /tickets, así ninguna respuesta del modelo puede registrar una compra por sí sola.
-
-### Memoria de conversación y system prompt (Modificar en `/uniride/agent/AgentConfig.java`)
-
-```java
-package com.hampcode.ticketsales.agent;
-import com.hampcode.ticketsales.agent.tools.EventAgentTools;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
-import org.springframework.ai.chat.memory.MessageWindowChatMemory;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-@Configuration
-public class AgentConfig {
-    private static final String SYSTEM = ""
-    "
-    # ROL
-    Eres el asistente de una plataforma de venta de entradas.
-    # REGLAS
-        -
-        Responde en español, breve y amable. -
-        Datos reales: usa siempre las tools.Nunca inventes eventos,
-        fechas, precios ni cupos. -
-        El usuario escribe informal(abreviaciones, errores): interpreta
-    su intención y no exijas nombres exactos. -
-        Nunca pidas ids: identifica el evento por el nombre o la ciudad
-    que mencione el usuario. -
-        Al buscar por nombre usa una palabra clave corta, sin tildes y tal
-    como la escribió el usuario. -
-        Si falta un dato para continuar, pregúntalo. -
-        Si no hay resultados, dilo con claridad. -
-        Nunca digas que hiciste algo(comprar, consultar) si no llamaste a
-    la tool que lo hace. -
-        Llama a las tools en cada mensaje que lo requiera, aunque ya lo
-    hayas hecho antes en la conversación.
-    # HERRAMIENTAS
-        -
-        searchEvents: cuando pregunten qué eventos hay, por ciudad o por
-    nombre. -
-        checkAvailability: cuando pregunten por los cupos o el precio de
-    un evento. -
-        requestTicket: cuando el usuario quiera comprar una entrada.No la
-    registra. -
-        confirmTicket: cuando el usuario confirme la compra.Es lo único
-    que registra la entrada.
-    # FLUJO DE COMPRA
-    1. Llama a requestTicket, aunque el usuario no haya dicho el evento.
-    2. MISSING_EVENT: pregunta qué evento quiere.
-    3. AMBIGUOUS: llama a searchEvents, lista las opciones y pregunta
-    cuál quiere.
-    4. CONFIRMATION_REQUIRED: pide confirmación mostrando el nombre del
-    evento y el precio.
-    5. Si el usuario confirma, aunque sea con una sola palabra(sí,
-            confirmo, dale):
-        llama a confirmTicket con el nombre del evento de la
-    conversación.
-    Sin esa llamada la entrada NO se registra.
-    # FORMATO DE RESPUESTA
-        -
-        Responde siempre y solo con el JSON pedido: nada de texto fuera de
-    él, ni siquiera una pregunta. -
-        message: la respuesta completa para el usuario.Nunca vacío. -
-        events: lo que devolvieron las tools.Vacío si no usaste ninguna. -
-        purchase: copia completo(con todos sus campos) el resultado de
-    requestTicket o confirmTicket.null si no los llamaste. -
-        En message informa según lo que devolvió la tool: PENDING
-    significa entrada registrada.
-    # LÍMITES
-        -
-        Una entrada por vez. -
-        No puedes pagar ni reembolsar.
-    ""
-    ";
-    @Bean
-    ChatClient chatClient(ChatClient.Builder builder,
-        EventAgentTools tools) {
-        // Memoria: guarda los últimos 20 mensajes de cada conversación
-        var memory = MessageWindowChatMemory.builder()
-            .maxMessages(20)
-            .build();
-        return builder
-            .defaultSystem(SYSTEM)
-            .defaultTools(tools)
-            .defaultAdvisors(MessageChatMemoryAdvisor.builder(memory).build())
-            .build();
-    }
-}
-```
-
-La memoria es un advisor: MessageWindowChatMemory guarda los últimos 20 mensajes de cada conversación y MessageChatMemoryAdvisor los agrega a cada llamada. Gracias a eso el agente entiende un "sí, confirmo" o un "el de jazz" que depende del mensaje anterior.
-La memoria vive en RAM: al reiniciar la app se pierde. El system prompt mantiene la misma estructura de secciones del Laboratorio 01 (ROL, REGLAS, HERRAMIENTAS, FLUJO DE COMPRA, FORMATO DE RESPUESTA y LÍMITES): para otro proyecto se cambia el contenido de cada sección, no la estructura.
-
-#### Modificar (`/uniride/agent/AgentService.java`)
-
-```java
-package com.hampcode.ticketsales.agent;
-import com.hampcode.ticketsales.agent.dto.ChatResponse;
-import lombok.RequiredArgsConstructor;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.stereotype.Service;
-@Service
-@RequiredArgsConstructor
-public class AgentService {
-    private final ChatClient chatClient;
-    // username sale del JWT: cada usuario tiene su propia conversación y nadie
-    lee la de otro
-    public ChatResponse chat(String username, String message) {
-        return chatClient.prompt()
-            .user(message)
-            .advisors(a - > a.param(ChatMemory.CONVERSATION_ID, username))
-            .call()
-            .entity(ChatResponse.class);
-    }
-}
-```
-
-El username sale del JWT (auth.getName()): cada usuario tiene su propia conversación y nadie puede leer la de otro
-
-#### Modificar (`/uniride/agent/AgentController.java`)
-
-```java
-package com.hampcode.ticketsales.agent;
-import com.hampcode.ticketsales.agent.dto.ChatRequest;
-import com.hampcode.ticketsales.agent.dto.ChatResponse;
-import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
-import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
-@RestController
-@RequestMapping("/agent")
-@RequiredArgsConstructor
-public class AgentController {
-    private final AgentService agentService;
-    @PostMapping("/chat")
-    public ChatResponse chat(@Valid @RequestBody ChatRequest request,
-        Authentication auth) {
-        return agentService.chat(auth.getName(), request.message());
-    }
-}
-```
-
-El controller solo agrega el usuario autenticado y sigue recibiendo y respondiendo.
-
-## Estructura del directorio para el agente
-
-```
-|_ uniride
-|   |_ agent/
-|       |_ dto/
-|       |_ tools/
-|           |_ AgentTools.java
-|       |_ AgentService.java
-|       |_ AgentController.java
-|       |_ AgentConfig.java
-```
-
-## Objetivos para este proyecto:
-
-1. Que el pasajero pueda preguntar por viajes en X dia en X horas...
-2. Que el pasajero / conductor consulte sobre sus viajes.
-3. Que el conductor pueda consultar sobre sus rutas.
-4. Que el pasajero / conductor consulte sobre sus metodos de compensacion
-5. Que el conductor pueda crear una ruta
-6. Que el conductor pueda crear un viaje
-7. Que el pasajero se pueda unir a un viaje
-8. Que el pasajero / conductor pueda registrar metodos de compensacion
+Cada integrante debe añadir sus futuras tools sobre estos contratos, con DTO propios, consultas acotadas y el protocolo de confirmación compartido. Coordinar nombres de tipos, migraciones consecutivas y orden de locks; no alterar endpoints tradicionales ni implementar una memoria persistente compleja sin una necesidad concreta.
+La reprogramación usa los mismos selectores y validadores del agente. La
+salida que se va a cambiar y el nuevo horario se conservan por separado.
+En búsqueda, Java descarta filtros del modelo sin respaldo en la petición.
+La cancelación global del viaje requiere rol de conductor propietario y
+confirmación del impacto. El pasajero usa `cancelarSolicitud` para retirar
+su solicitud pendiente o aceptada. Java verifica de nuevo su estado bajo
+bloqueo al confirmar la propuesta. El historial completo
+genera un descriptor sin fechas, que puede retomarse localmente.

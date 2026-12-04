@@ -34,6 +34,25 @@ public interface SolicitudRepository extends JpaRepository<Solicitud, Long> {
 
     Optional<Solicitud> findByIdAndPasajeroId(Long id, Long pasajeroId);
 
+    /** Agent identification: own requests still cancellable, ordered by trip to keep lock order stable. */
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"viaje.ruta"})
+    @Query("SELECT s FROM Solicitud s "
+            + "WHERE s.pasajero.id = :pasajeroId AND s.estado IN :estados "
+            + "AND s.viaje.id = COALESCE(:viajeId, s.viaje.id) "
+            + "AND s.viaje.estado = com.uniride.enums.EstadoViaje.PROGRAMADO "
+            + "AND (s.viaje.fecha > :hoy OR (s.viaje.fecha = :hoy AND s.viaje.hora > :ahora)) "
+            + "AND LOWER(s.viaje.ruta.origen) LIKE CONCAT('%', COALESCE(:origen, ''), '%') ESCAPE '!' "
+            + "AND LOWER(s.viaje.ruta.destino) LIKE CONCAT('%', COALESCE(:destino, ''), '%') ESCAPE '!' "
+            + "AND LOWER(s.viaje.dia) = COALESCE(:dia, LOWER(s.viaje.dia)) "
+            + "AND s.viaje.hora = COALESCE(:hora, s.viaje.hora) "
+            + "AND s.viaje.fecha = COALESCE(:fecha, s.viaje.fecha) "
+            + "ORDER BY s.viaje.id ASC, s.id ASC")
+    Page<Solicitud> buscarCancelablesAgente(@Param("pasajeroId") Long pasajeroId,
+            @Param("estados") Collection<EstadoSolicitud> estados, @Param("viajeId") Long viajeId, @Param("origen") String origen,
+            @Param("destino") String destino, @Param("dia") String dia,
+            @Param("hora") LocalTime hora, @Param("fecha") LocalDate fecha,
+            @Param("hoy") LocalDate hoy, @Param("ahora") LocalTime ahora, Pageable pageable);
+
     // 11.3: consultar solo el ID, bloquear el viaje y despues releer la solicitud.
     @Query("SELECT s.viaje.id FROM Solicitud s "
             + "WHERE s.id = :solicitudId AND s.pasajero.id = :pasajeroId")
@@ -41,6 +60,21 @@ public interface SolicitudRepository extends JpaRepository<Solicitud, Long> {
             @Param("pasajeroId") Long pasajeroId);
 
     Optional<Solicitud> findByIdAndViajeRutaConductorId(Long id, Long conductorId);
+
+    @org.springframework.data.jpa.repository.EntityGraph(attributePaths = {"viaje.ruta", "pasajero"})
+    @Query("""
+            SELECT s FROM Solicitud s JOIN s.viaje v JOIN v.ruta r JOIN s.pasajero p
+            WHERE r.conductor.id = :conductorId AND s.id = COALESCE(:solicitudId, s.id)
+                AND v.id = COALESCE(:viajeId, v.id) AND s.estado = COALESCE(:estado, s.estado)
+                AND LOWER(r.origen) LIKE CONCAT('%', COALESCE(:origen, ''), '%') ESCAPE '!'
+                AND LOWER(r.destino) LIKE CONCAT('%', COALESCE(:destino, ''), '%') ESCAPE '!'
+                AND LOWER(CONCAT(p.nombre, ' ', COALESCE(p.apellidos, '')))
+                    LIKE CONCAT('%', COALESCE(:pasajero, ''), '%') ESCAPE '!'
+                AND v.fecha = COALESCE(:fecha, v.fecha) AND v.hora = COALESCE(:hora, v.hora)
+            ORDER BY s.fechaCreacion DESC, s.id DESC
+            """)
+    Page<Solicitud> buscarRecibidasAgente(Long conductorId, Long viajeId, Long solicitudId, EstadoSolicitud estado,
+            String origen, String destino, LocalDate fecha, LocalTime hora, String pasajero, Pageable pageable);
 
     // 11.2: obtener solo el ID evita cargar una entidad Viaje obsoleta antes del bloqueo.
     // El filtro de conductor evita exponer solicitudes ajenas.

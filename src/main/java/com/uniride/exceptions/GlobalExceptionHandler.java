@@ -22,6 +22,12 @@ import tools.jackson.core.JacksonException;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(com.uniride.agent.support.AgentProviderException.class)
+    public ResponseEntity<ErrorRespuesta> proveedorAgente(com.uniride.agent.support.AgentProviderException e) {
+        return ResponseEntity.status(e.status())
+                .body(new ErrorRespuesta(e.getMessage(), Map.of("codigo", e.code())));
+    }
+
     private final MensajeService mensajeService;
 
     public GlobalExceptionHandler(MensajeService mensajeService) {

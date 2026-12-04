@@ -74,7 +74,7 @@ sugerencias de contribución.
 #### Funcionalidades compartidas
 
 Perfil, horarios académicos, métodos de compensación, historial,
-estadísticas generales y cancelación de viajes según participación.
+estadísticas generales.
 
 Los endpoints restringidos responden `403 Forbidden` cuando el usuario
 autenticado no posee el rol requerido.
@@ -552,13 +552,18 @@ Lista mis solicitudes enviadas con su estado (US13).
 **Respuestas:** `200` ✅ `Page<SolicitudRespuesta>` · `400` enum inválido · `403` sin token
 
 #### `PUT /api/solicitudes/{id}/cancelar`
-Cancela una solicitud propia pendiente (US12).
+El pasajero cancela una solicitud propia `PENDIENTE` o `ACEPTADA` de un viaje
+`PROGRAMADO` cuya salida todavía es futura. El identificador es el de la
+solicitud. Si era aceptada, se libera un cupo, su acuerdo pasa a `RECHAZADO`
+y el viaje y las demás solicitudes conservan su estado. Se conserva el
+historial y se notifica al conductor. El retiro individual carece de una regla
+verificada de penalidad.
 
 | Path | Tipo |
 |---|---|
 | `id` | long |
 
-**Respuestas:** `200` ✅ solicitud `CANCELADA` + notificación al conductor · `404` solicitud inexistente o ajena · `409` solicitud no pendiente · viaje no `PROGRAMADO` · viaje ya ocurrió
+**Respuestas** `200` solicitud `CANCELADA` · `403` sin autenticación o rol incorrecto · `404` solicitud inexistente o ajena · `409` estado incompatible, salida alcanzada o cupo inconsistente. Un reintento de una solicitud ya cancelada devuelve `409` sin repetir efectos.
 
 #### `PUT /api/solicitudes/{id}/aceptar`
 Acepta una solicitud (conductor) y genera el borrador de acuerdo de compensación (US15).
@@ -662,16 +667,18 @@ Pasa el viaje a `COMPLETADO` (`EN_PROGRESO → COMPLETADO`).
 **Respuestas:** `200` ✅ estado `COMPLETADO` (notifica a todos); si ya estaba completado, `200` con `mensaje` · `409` viaje no está en `EN_PROGRESO` · `404` viaje inexistente o ajeno
 
 #### `PUT /api/viajes/{id}/cancelar`
-Cancela un viaje, con penalidad según la anticipación (US18).
+Cancela el viaje completo exclusivamente como conductor propietario, con
+penalidad según la anticipación (US18). Esta regla sustituye el permiso
+histórico de cancelación global para un pasajero aceptado.
 
 | Path | Tipo |
 |---|---|
 | `id` | long |
 
 **Respuestas**
-- `200` ✅ viaje `CANCELADO` con notificación a todos los involucrados; si ya estaba cancelado, el conductor o el mismo autor pueden reintentar con `mensaje: "El viaje ya estaba cancelado"`, sin nuevas penalidades ni avisos
-- `403` si no es el conductor ni un pasajero con solicitud aceptada
-- `409` viaje no `PROGRAMADO` o ya ocurrió · `404` viaje inexistente o ajeno
+- `200` viaje `CANCELADO` con notificación a todos los involucrados. El conductor propietario puede reintentar y recibir `mensaje: "El viaje ya estaba cancelado"` sin nuevas penalidades ni avisos.
+- `403` sin autenticación, con rol incorrecto o si el viaje pertenece a otro conductor.
+- `409` viaje en estado incompatible o salida pasada · `404` viaje inexistente.
 
 > Penalidad aplicada por el servicio según anticipación: **> 24 h** sin penalidad · **4–24 h** `LEVE` · **< 4 h** `GRAVE`.
 
@@ -781,7 +788,7 @@ Elimina un método propio (US28).
 - `409` si existe **cualquier solicitud asociada**, independientemente de su estado o de la confirmación del viaje; se preserva la integridad e historial.
 
 #### `GET /api/viajes/{id}/sugerencia-contribucion`
-Sugerencia de contribución estimada para un viaje (US29).
+Sugerencia de contribución estimada para un viaje (US29). Requiere rol `PASAJERO`.
 
 | Path | Tipo |
 |---|---|
@@ -791,14 +798,22 @@ Sugerencia de contribución estimada para un viaje (US29).
 |---|---|---|---|
 | `pasajeros` | int | – | Se usa el conteo de aceptados si es mayor que cero; solo si no hay aceptados se requiere indicar un valor mínimo de 1 |
 
-**Fórmula:** `total = S/8.00 × 1.5` si es hora pico (06:00–10:00 o 17:00–21:00), si no `× 1.0`; `aporte = total / pasajeros`.
+La tarifa base es `S/ 8.00` y se multiplica por `1.5` en hora pico. Los intervalos
+comienzan a las 06:00 y 17:00 inclusive y terminan antes de las 10:00 y 21:00,
+respectivamente. El aporte estimado es el total dividido por la cantidad de pasajeros.
+La equivalencia referencial en gasolina usa `S/ 5.40` por litro.
 
 **Respuestas**
 - `200` ✅ `{viajeId, origen, destino, dia, fecha, hora, pasajeros, esHoraPico, costoTotalEstimado, aporteEstimado, litrosGasolinaAprox, sugerenciaFavor, nota}`
 - `400` `pasajeros` ausente o menor a 1 cuando el viaje aún no tiene aceptados
 - `404` viaje no encontrado
 - `409` viaje no `PROGRAMADO`
-- `403` sin token
+- `403` sin token o con un rol distinto de `PASAJERO`
+
+El pasajero también puede pedir la estimación en lenguaje natural mediante
+`POST /api/agent/chat` o `POST /api/agent/voz`. El agente identifica el viaje y
+usa el mismo servicio de cálculo. La consulta es informativa y no requiere
+confirmación. [Contrato y ejemplos de Swagger para US29](agente_flujo.md#sugerencia-de-contribución-us29)
 
 ---
 
@@ -852,7 +867,7 @@ OpenAPI ni endpoints internos de Spring. Las rutas conservan los contratos Angul
 | 41 | GET | `/api/viajes/buscar/resumen` | `hasRole('PASAJERO')` | BusquedaController |
 | 42 | DELETE | `/api/viajes/{id}` | `hasRole('CONDUCTOR')` | ViajeController |
 | 43 | PUT | `/api/viajes/{id}` | `hasRole('CONDUCTOR')` | ViajeController |
-| 44 | PUT | `/api/viajes/{id}/cancelar` | `hasAnyRole('CONDUCTOR', 'PASAJERO')` | ViajeController |
+| 44 | PUT | `/api/viajes/{id}/cancelar` | `hasRole('CONDUCTOR')` | ViajeController |
 | 45 | PUT | `/api/viajes/{id}/completar` | `hasRole('CONDUCTOR')` | ViajeController |
 | 46 | PUT | `/api/viajes/{id}/confirmar` | `hasRole('CONDUCTOR')` | ViajeController |
 | 47 | PUT | `/api/viajes/{id}/iniciar` | `hasRole('CONDUCTOR')` | ViajeController |
@@ -899,25 +914,26 @@ OpenAPI ni endpoints internos de Spring. Las rutas conservan los contratos Angul
 | Viaje | PROGRAMADO → VENCIDO | Sin confirmar y <12 h, aunque la salida ya pasó; scheduler o confirmación tardía, una penalidad LEVE |
 | Viaje | PROGRAMADO confirmado → EN_PROGRESO | Conductor propietario; hora de salida alcanzada; repetición sin nuevos efectos |
 | Viaje | EN_PROGRESO → COMPLETADO | Conductor propietario; repetición sin nuevos efectos |
-| Viaje | PROGRAMADO → CANCELADO | Conductor o pasajero aceptado, salida no pasada; reintenta solo conductor/autor; penalidad según 4/24 h |
+| Viaje | PROGRAMADO → CANCELADO | Conductor propietario, salida no pasada y penalidad según 4/24 h. El propietario conserva el reintento idempotente |
 | Ruta | ACTIVA / LLENA / VENCIDA | US09 calcula disponibilidad desde viajes, cupos y horario; no modifica ELIMINADA |
 | Ruta | Estado vigente → ELIMINADA | Conductor propietario, confirmación de impacto cuando corresponde, ningún viaje EN_PROGRESO |
 | Solicitud | Creación → PENDIENTE | Pasajero, viaje PROGRAMADO no pasado; no duplicar solicitud activa |
 | Solicitud | PENDIENTE → ACEPTADA | Conductor propietario, viaje disponible y cupo; bloquea Viaje, crea un solo acuerdo BORRADOR; reintento 409 sin duplicar cupo/acuerdo |
 | Solicitud | PENDIENTE → RECHAZADA | Conductor propietario, individual o lote; procesada previamente responde 409 |
-| Solicitud | PENDIENTE → CANCELADA | Pasajero propietario; procesada previamente responde 409 |
+| Solicitud | PENDIENTE / ACEPTADA → CANCELADA | Retiro propio en viaje futuro programado. Una aceptada libera un cupo |
 | Solicitud | PENDIENTE / ACEPTADA → CANCELADA | Cancelación del viaje, conserva relación y marca participación efectiva |
-| AcuerdoCompensacion | Creación → BORRADOR | Transacción de aceptación; relación única con Solicitud |
+| AcuerdoCompensacion | Creación → BORRADOR | Transacción de aceptación, con relación única a la solicitud |
+| AcuerdoCompensacion | BORRADOR / CONFIRMADO → RECHAZADO | Retiro individual de una participación aceptada. Conserva el registro y los términos históricos |
 
-CONFIRMADO y RECHAZADO de AcuerdoCompensacion son valores persistibles del modelo,
-pero no tienen transición expuesta por esta API. No se añaden endpoints ni se
-eliminan acuerdos históricos al cancelar. La eliminación física de un viaje exige
+El acuerdo rechazado permanece vinculado a la solicitud cancelada para mantener
+la trazabilidad. La eliminación física de un viaje exige
 PROGRAMADO sin confirmar, sin solicitudes ni penalidades.
 
-Los reintentos individuales de solicitud ya aceptada/rechazada/cancelada conservan
+Los reintentos individuales de solicitud ya aceptada o rechazada conservan
 el aviso REQUIRES_NEW de «acción ya realizada», agrupado por usuario/asunto durante
-15 minutos; no repiten la transición. Un rechazo múltiple es atómico y valida
-todos los estados dentro de la misma transacción.
+15 minutos. Reintentar un retiro ya cancelado devuelve conflicto sin repetir
+avisos. Un rechazo múltiple es atómico y valida todos los estados dentro de la
+misma transacción.
 
 La aceptación, cancelación, inicio, finalización, confirmación y vencimiento
 comparten bloqueo de Viaje. Crear/editar/eliminar ruta bloquea Ruta primero y,
